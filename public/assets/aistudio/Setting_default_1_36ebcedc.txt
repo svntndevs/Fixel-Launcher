@@ -1,0 +1,31 @@
+Update **Fixel Launcher** to remove the lockscreen feature while retaining all clock styles inside the Clock Widget system, add a new Date-Header + Time/Weather subtext widget, add exact city/location selection to the Page 0 Weather card, and set up the default home screen layout.
+
+### 1. Remove Lockscreen Feature (Retain All Clock Designs for Widgets)
+- Remove all lockscreen screens, overlays, lockscreen toggles, and "Customize Lockscreen" settings/menus.
+- Migrate and retain all existing clock styles and display fonts (`Big Shoulders`, `Six Caps`, `Bagel Fat One`, `Special Gothic Expanded One`, `Stacked Pixel`, `Classic Bold`, `Serif Display`, and `Minimalist`) inside the **Home Screen Clock Widget** gallery and widget customizer.
+
+### 2. New Home Screen Widget: Tall Date Header + Time & Weather Subtext
+- Create a new minimal, borderless widget preset (set as the **default top widget** on Page 1) following Fixel Launcher's clean rounded aesthetic:
+  - **Header (Primary):** Large, tall/condensed bold Date readout (e.g., `SAT, DEC 12`) using our tall display font styling (`Big Shoulders` / `Six Caps`).
+  - **Subtext (Secondary):** Smaller, crisp single-line readout directly underneath showing **Time + Weather** (e.g., `6:17 AM  •  31° ☀️`) inside a slim, subtle pill bar matching the width of the date header (no battery percentage).
+- Also add a variant where the subtext supports **Timer + Weather** (e.g., active countdown timer alongside current weather).
+
+### 3. Page 0 (Google Feed) Weather Location Picker
+- On **Page 0 (Google Feed)**, enhance the Weather card so users can tap the location label/pin icon (or open Feed Weather Settings) to search and set an **exact city or location** manually (in addition to automatic GPS location), displaying that chosen city name and live weather on Page 0 and syncing it with home-screen weather widgets.
+
+### 4. Major Default Launcher Setup (Fresh Install / Reset Defaults)
+Configure the out-of-the-box default state of **Fixel Launcher** as follows:
+- **At a Glance:** Turned **OFF** by default (`atAGlanceEnabled = false`).
+- **Default Wallpaper:** Set our clean, high-resolution minimalist mountain peak wallpaper (`Fixel Horizon` / realistic minimalist mountain peak with clean top negative space for high clock legibility).
+- **Page 1 (Main Home Screen) Layout:**
+  - **Top Area:** Replaced At a Glance with the new **Tall-Digital Date Header + Time/Weather Subtext** widget.
+  - **Main Grid Icons:** Place Google apps (`Google`, `Gmail`, `Maps`, `Google Photos`, `Drive`, `Calendar`, `Meet`, `Keep`, etc.) grouped inside a generously rounded folder named **`Google`**, while keeping **`YouTube`** and **`Chrome`** outside as standalone icons on Page 1 beside the folder.
+- **Bottom Dock (6 Icons Fixed Order):** Set the dock grid to **6 icons** in this exact left-to-right order:
+  1. `Gallery`
+  2. `Camera`
+  3. `YouTube`
+  4. `Chrome`
+  5. `Messages`
+  6. `Phone`
+
+Apply these changes cleanly across the codebase and persist all widget, weather location, and home-screen layout states locally.

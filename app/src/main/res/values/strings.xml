@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">Fixel</string>
+    <string name="wallpapers">Wallpapers</string>
+    <string name="widgets">Widgets</string>
+    <string name="lawnchair_settings">Fixel Settings</string>
+    <string name="pin_to_home">Pin to Home</string>
+    <string name="pin_to_dock">Pin to Dock</string>
+    <string name="create_folder">Add to folder</string>
+    <string name="remove_from_home">Remove</string>
+    <string name="app_info">App info</string>
+    <string name="uninstall">Uninstall</string>
+    <string name="search_apps_and_web">Search apps &amp; web</string>
+    <string name="search_your_phone">Search your phone</string>
+    <string name="no_apps_found">No matching apps</string>
+    <string name="icon_settings">Icon settings</string>
+    <string name="suggestions">App suggestions</string>
+    <string name="at_a_glance">At a Glance</string>
+    <string name="copy_to_lawnchair">Lawnchair backup JSON</string>
+    <string name="set_default_launcher">Set as default launcher</string>
+    <string name="choose_photo">Choose photo</string>
+    <string name="search_widgets">Search widgets</string>
+    <string name="built_in_widgets">Fixel built-in widgets</string>
+    <string name="installed_app_widgets">Installed app widgets</string>
+    <string name="no_widgets_found">No matching widgets</string>
+    <string name="wallpaper_widget_title">Wallpaper Changer</string>
+    <string name="wallpaper_widget_description">Tap to switch to a random Home wallpaper from your folder</string>
+    <string name="wallpaper_widget_subtitle_empty">Tap to choose a wallpaper folder</string>
+    <string name="wallpaper_widget_setup_prompt">Select a wallpaper folder first</string>
+    <string name="change_icon">Change icon</string>
+    <string name="accessibility_screen_lock_label">Fixel Lock &amp; Gesture Nav</string>
+    <string name="accessibility_screen_lock_description">Optional service used to lock your display on Home double-tap and provide Back, Home, and Recents gesture navigation on HyperOS/OEM devices. Does not read screen content.</string>
+    <string name="device_admin_label">Fixel Screen Lock</string>
+    <string name="device_admin_description">Allows Fixel Launcher to turn off and lock your screen immediately when you double-tap an empty area on Home.</string>
+</resources>

@@ -1,0 +1,21 @@
+Build the 5 semifinalist **Digital Clock Widgets** for **Fixel Launcher** matching our calm, minimal, generously rounded, flat visual aesthetic on a clean minimalist mountain wallpaper (`Fixel Horizon`) with **zero battery percentage** displayed.
+
+### Semifinalist Widget Presets to Implement
+1. **Widget 01 — Vertical Stacked:**
+   - Tall, narrow, condensed numerals stacked on two lines: hour (`04`) above minute (`57`).
+   - Below the time: compact uppercase date (`SAT • DEC 12`) and live weather (`68° Sunny` with a subtle green indicator dot).
+2. **Widget 02 — Horizontal Condensed:**
+   - Tall, narrow, condensed single-line clock (`04:57`) with crisp colon alignment.
+   - Single-line subtext underneath: `Saturday, December 12 • 68° Clear`.
+3. **Widget 03 — Date-First Header:**
+   - Prominent date header on top (`SATURDAY, DEC 12`), with a smaller time + weather subtext row directly below (`04:57 • 68° Sunny`).
+4. **Widget 04 — Date Header + Slim Underline Bar:**
+   - Date header on top (`SATURDAY, DEC 12`) above a slim, rounded pill/underline bar spanning across the width of the date, containing `04:57 • 68° Sunny` at nearly the text height of the subtext.
+5. **Widget 05 — Condensed Date + Slim Underline Bar:**
+   - Tall, narrow condensed date header (`SAT • DEC 12`) paired with a slim, rounded pill/underline bar underneath containing `04:57 | 68° Sunny`.
+
+### Design & Implementation Rules
+- **No Battery Percentage:** Never display battery level on any of these 5 widgets.
+- **Typography & Legibility:** Use tall, narrow, tight condensed display/numeral styling (`Big Shoulders` / `Six Caps` / condensed grotesques) for the primary readout and clean, legible sans (`Inter` / `Plus Jakarta Sans`) for secondary date/weather text, with high-contrast soft white (`#FFFFFF` / `#F8FAFC`) over the wallpaper.
+- **Flat & Minimal:** No heavy drop shadows, glossy gradients, or cluttered extra badges.
+- **Interactive Widget Gallery & Live Preview:** Provide an interactive preview switcher so users can test all 5 semifinalist widgets, toggle 12h/24h time and temperature units (`°F`/`°C`), and read/update widget configuration via JSON.

@@ -1,0 +1,255 @@
+Fixel Launcher — Codebase-Specific Update Request
+Target project: the attached Android Studio / Google AI Studio project ZIP, downloaded December 8, 2026.
+IMPORTANT: Work directly in this project. Do not create a new project, do not replace the existing launcher with a mockup, and do not remove working features.
+
+PROJECT FACTS DISCOVERED IN THE SOURCE
+- This is a native Android Kotlin + Jetpack Compose project, not a React prototype.
+- Main package: com.example
+- Main workspace UI and drag handling: app/src/main/java/com/example/ui/screens/PixelHomeScreen.kt
+- Workspace drag/reflow helper: app/src/main/java/com/example/ui/screens/HomeDragReflowHelper.kt
+- Launcher state and workspace operations: app/src/main/java/com/example/ui/LauncherViewModel.kt
+- Settings model: app/src/main/java/com/example/model/FixelSettingsState.kt
+- Preferences persistence: app/src/main/java/com/example/data/LauncherPreferencesRepository.kt
+- Folder overlay: app/src/main/java/com/example/ui/components/FolderOverlay.kt
+- Haptic helper: app/src/main/java/com/example/ui/components/FixelHaptics.kt
+- Wallpaper settings UI: app/src/main/java/com/example/ui/screens/WallpaperAndStyleSheet.kt
+- Appearance settings: app/src/main/java/com/example/ui/screens/settings/AppearanceAndIconPacksScreens.kt
+- The current app already supports home wallpaper presets and a single custom wallpaper URI. The requested folder-based random wallpaper changer is an extension of this existing system, not a replacement.
+- The project already has an app drawer, Google Feed, home-screen pages, internal widgets and external Android AppWidgets.
+- Existing drag code has startDrag(), updateDrag(), finishDrag(), cancelDrag(), evaluateDropTarget(), and a LaunchedEffect for drawer-to-home drag in PixelHomeScreen.kt.
+- Existing ViewModel operations include setIconScale(), moveHomeItemToCell(), moveDockAppToCell(), addAppAtHomeCell(), resizeHomeWidget(), addWidgetToHome(), and external widget binding/placement operations.
+- FixelSettingsState already contains homeIconSizeDp, drawerIconSizeDp, grid dimensions, folder style/background/columns/rows/icon size, hapticFeedback, wallpaper-related legacy settings, and other preferences.
+- There is already a computeHomeReflowOverrides() helper and unit tests in HomeDragReflowHelperTest.kt.
+- FixelHaptics currently exposes tick(), tap(), confirm(), and longPress(). Calls throughout the UI need to be audited rather than simply changing the helper without checking call sites.
+
+FIRST: AUDIT THE SOURCE BEFORE EDITING
+1. Read the full relevant source files listed above, plus MainActivity.kt, AppDrawerSheet.kt, HomeWidgets.kt, LauncherModels.kt, FixelSettingsPrefsCodec.kt, and the existing tests.
+2. Trace the complete path of icon size values from settings controls -> ViewModel -> persisted model -> home icon rendering, dock rendering, and app drawer rendering.
+3. Trace all drag sources (home icons, folders, dock icons, app drawer icons, internal widgets, external AppWidgets), pointer coordinate conversions, pager state changes, hit-testing, drop validation, and persistence.
+4. Trace how wallpaper URI/preset selection is persisted and rendered.
+5. Trace folder anchor position and background/shape rendering.
+6. Identify root causes and report them briefly before implementation. Do not assume a cause based only on symptoms.
+7. Preserve existing package names, navigation, backup compatibility, settings persistence, and working features.
+
+MILESTONE 1 — FIX DRAG AND DROP (HIGHEST PRIORITY)
+Current reported issues:
+- Dragging icons and widgets is sluggish.
+- Widgets can become stuck between pages or at invalid positions.
+- Icons switch pages too easily while being dragged.
+- Icons dragged from the app drawer sometimes remain stuck on the screen.
+- Dragged items sometimes fail to snap to a valid grid cell.
+- Cross-page movement can lose track of the intended target page or item.
+
+Use Lawnchair/Launcher3 as a behavioral and architectural reference. Inspect the public repository and relevant classes before implementation:
+https://github.com/LawnchairLauncher/lawnchair
+Relevant concepts/classes to study include Workspace, CellLayout, PagedView, DragController, drag layer, spring-loaded page switching, widget span validation, and drop completion/cancellation. Do not blindly copy code. Adapt the ideas to this Kotlin Compose implementation and explain any platform/framework differences.
+
+Required behavior:
+A. Responsive drag preview
+- The dragged preview should track the pointer smoothly.
+- Keep the preview separate from the persisted workspace item until a valid drop commits.
+- Avoid expensive full-screen recomposition on every pointer movement. Use appropriately scoped state, stable keys, derived state, and/or a dedicated overlay.
+- Ensure pointer coordinates are consistently converted between local, root, and window coordinates.
+- Do not let the drag preview become detached from the pointer due to page transitions or coordinate recalculation.
+
+B. Controlled edge page switching
+- Add left/right edge activation zones.
+- Require a deliberate dwell/hold before switching pages; do not switch immediately upon entering the edge.
+- Cancel the dwell if the pointer exits the zone.
+- Add a cooldown/guard so holding at an edge cannot cause rapid repeated page changes.
+- Do not change pages when the pointer is merely passing close to the edge.
+- Keep the dragged item active through a page transition.
+- Do not accept a grid drop while the pager is between pages or its target page is ambiguous.
+- Ensure page index calculations correctly account for the optional Google Feed page offset.
+
+C. Correct drop placement
+- Validate every destination against the actual grid dimensions and item span.
+- Apps/folders occupy 1x1 cells. Widgets occupy their actual spanCols x spanRows.
+- Never clamp a widget into a smaller span or silently alter its size to force a drop.
+- Validate all occupied cells, not only the widget's top-left cell.
+- Do not overlap widgets, icons, folders, dock items, or other widgets.
+- Use a deterministic nearest-valid-cell fallback only if it is intuitive; otherwise reject the drop and restore the original location.
+- The drop target preview must match the exact cell/span that will be committed.
+- Keep grid hit-testing aligned with the actual rendered grid, including horizontal/vertical padding and insets.
+- Do not use oversized hit slop that causes drops outside the visible workspace to be accepted.
+- Do not commit while a page transition is still in progress.
+
+D. Atomic move and rollback
+- Do not remove the source item until the destination has been validated.
+- Commit source removal + destination insertion + any reflow as one logical state update.
+- If any step fails, restore the item to its exact original page and cell.
+- Ensure there are no duplicate IDs, duplicate shortcuts, ghost previews, invisible drag layers, or lost widgets.
+- Clean up drag state on success, failure, cancellation, activity pause, and unexpected overlay dismissal.
+- Drawer-origin drag cancellation must always close drag mode and restore the drawer state.
+- A drawer app should only become a home shortcut after a valid successful drop.
+
+E. Widget-specific handling
+- Treat internal widgets and external AppWidgets as multi-cell items.
+- Preserve widget ID, provider info, resize spans, configuration, and host view.
+- Calculate all covered cells correctly.
+- If a target page has no valid space, restore the widget to its original location.
+- Never leave an AppWidgetHostView attached to a stale or old parent after a page change.
+- Verify widget host lifecycle and view reattachment; do not duplicate or prematurely delete AppWidget IDs.
+- Test both small and large widget spans.
+
+F. Reflow
+- Review computeHomeReflowOverrides() and its tests.
+- Ensure reflow never shifts items into widget-occupied cells or out of bounds.
+- Ensure overrides are applied consistently to the persisted state and rendered preview.
+- If reflow cannot produce a valid complete placement, reject the drop without partially moving other items.
+
+MILESTONE 2 — FIX ICON SIZE ADJUSTMENT
+Reported issue: changing icon size has no visible effect.
+
+Known code areas:
+- FixelSettingsState.homeIconSizeDp and drawerIconSizeDp
+- LauncherViewModel.setIconScale()
+- PixelHomeScreen.kt derives iconSize from fixel.homeIconSizeDp
+- WorkspaceGridPage() calculates fittedIconSize from iconSize and cell dimensions
+- AppDrawerSheet.kt controls drawer icon rendering
+- Appearance/settings screens contain appearance controls
+
+Trace the actual control being used and fix the full data path:
+- Ensure the intended home icon-size control updates homeIconSizeDp, not only a legacy LauncherSettings.iconScale field that is not used by rendering.
+- Ensure the drawer icon-size control updates drawerIconSizeDp if it is separately exposed.
+- Confirm the Compose controls are bound to the current state and call the correct ViewModel update.
+- Ensure the updated dimensions reach AppIconView and all relevant icon containers.
+- Recompute layout and label spacing as necessary.
+- Update immediately without restarting the launcher.
+- Persist values across process restart.
+- Keep dock sizing behavior intentional and consistent.
+- Check whether fittedIconSize caps the requested value due to cell dimensions; if so, make the UI range and actual rendered range honest and usable.
+- Add tests for persistence and any pure sizing calculations.
+
+MILESTONE 3 — FOLDER POSITION AND APPEARANCE
+Relevant file: FolderOverlay.kt. Current folder overlay uses a fixed BiasAlignment(0f, 0.24f), so inspect how to anchor the opened folder relative to its originating folder icon.
+
+Requirements:
+- Pass the folder icon's measured screen/window bounds into the overlay.
+- If the folder is on the right side, position the opened folder toward the right while staying fully inside screen bounds.
+- If on the left, position it toward the left.
+- If in the middle, center it appropriately.
+- Clamp the folder card to safe horizontal and vertical insets.
+- Move it slightly downward compared with the current position for easier access, without covering the dock or bottom navigation area.
+- Ensure the overlay remains accessible on short screens and landscape layouts.
+
+Folder background modes:
+- Light
+- Dark
+- System (follows Fixel/device light or dark theme)
+
+Folder shape options:
+- Circle
+- Squircle
+- Rounded square
+- Square
+- Rounded rectangle
+
+Use a clear enum or stable persisted string mapping. Preserve existing saved settings and provide migration/default behavior for older settings. Ensure text/icon contrast is correct in all background modes.
+
+Keep folders compact:
+- Default 3 columns.
+- Compact spacing and padding.
+- Width based on the selected shape and content, with sensible maximum width.
+- Height adapts to content.
+- Do not make folders unnecessarily wide.
+- Do not break folder preview icons or rename behavior.
+
+MILESTONE 4 — WALLPAPER FOLDER AND RANDOM CHANGER
+Existing wallpaper functionality is in WallpaperAndStyleSheet.kt, LauncherViewModel.kt, LauncherPreferencesRepository.kt and WallpaperBackdrop() in PixelHomeScreen.kt. Extend it; do not replace existing presets or custom wallpaper selection.
+
+Requirements:
+A. Folder import
+- Let the user select a folder using Android's Storage Access Framework (ACTION_OPEN_DOCUMENT_TREE / OpenDocumentTree contract).
+- Persist URI read permission with takePersistableUriPermission.
+- Store the tree URI in DataStore using the project's existing persistence pattern.
+- Enumerate supported image files (JPG/JPEG, PNG, WebP; optionally GIF as a still frame if safe).
+- Handle empty folders, revoked permissions, deleted files, unreadable files and duplicate images gracefully.
+- Show a small thumbnail gallery and image count.
+- Let the user replace or clear the folder.
+- Do not request broad storage permission or use hard-coded filesystem paths.
+
+B. Manual random change
+- Add a "Change wallpaper now" action.
+- Pick a random image from the selected folder.
+- Avoid repeating the immediately previous image when at least two images are available.
+- Apply it through a supported Android wallpaper mechanism. Clarify whether the feature changes the home wallpaper only or both home and lock screen; default to home only unless current app behavior explicitly supports more.
+- Preserve current preset/custom wallpaper functionality.
+
+C. Automatic rotation
+- Offer only these intervals: 1 hour, 2 hours, 3 hours.
+- Add an enable/disable toggle.
+- Use WorkManager or another Android-compliant persistent scheduler.
+- Re-schedule correctly when the interval or folder changes.
+- Cancel scheduled work when disabled or folder cleared.
+- Use unique work to avoid duplicate scheduled jobs.
+- Handle Android Doze/background limits honestly; exact execution may be delayed by the OS.
+- Store last-selected image URI/index to avoid immediate repeats.
+- Handle process/device restart.
+
+D. Wallpaper widget
+- Add a compact Fixel widget with a thumbnail/preview and a tap action to select and apply a random wallpaper.
+- If no folder is configured, tapping should open the relevant wallpaper settings screen or show a clear setup message.
+- Refresh the widget preview after a successful wallpaper change.
+- Use the project's existing widget architecture and distinguish this launcher-provided widget from external AppWidgets.
+- If implementing a true Android home-screen widget requires native AppWidgetProvider/AppWidgetManager integration not present in the current internal widget framework, implement the correct native component and manifest entries rather than a fake Compose-only tile.
+
+MILESTONE 5 — HOME GRID SPACING
+Keep the existing grid settings. Do not add extra padding/spacing controls.
+- Improve default horizontal/vertical spacing and alignment using Pixel/Lawnchair-like proportions.
+- Check existing horizontalPaddingDp and verticalPaddingDp usage.
+- Ensure hit-testing rectangles use the same content bounds as the rendered grid.
+- Keep icon labels, widgets and dock aligned.
+- Ensure grid layout remains consistent across screen sizes, density buckets, and orientation.
+- Do not change the user's selected row/column count unexpectedly.
+
+MILESTONE 6 — HAPTIC POLICY
+Current FixelHaptics.kt provides tick(), tap(), confirm(), and longPress(). Audit every call site and change the policy at the call sites, not just the helper.
+
+REMOVE haptics from:
+- Opening/launching app icons.
+- Ordinary button taps and general screen touches.
+- Ordinary scrolling.
+- Most swipes.
+- Routine settings navigation/toggle interactions.
+
+KEEP subtle haptics for:
+- Swipe from home to Google Feed.
+- Swipe up to open app drawer.
+- Swipe back to the previous home screen page.
+- Long-press on empty home screen to enter edit/settings mode.
+- Long-press on app/icon/folder to begin moving it.
+- Long-press on widget to begin moving/resizing.
+- Entering drag/edit mode.
+
+Use a soft, brief system haptic. Do not repeatedly vibrate during pointer movement or scrolling. Respect system touch-feedback settings and Fixel's master haptic toggle. Do not remove the required page-swipe haptics. Verify app launch taps do not trigger haptics.
+
+MILESTONE 7 — TESTING AND DELIVERY
+Keep existing unit and instrumentation tests. Add focused tests for:
+- Drop target bounds and widget span validation.
+- Page switching dwell/cooldown logic (extract pure logic where practical).
+- Drag cancellation and rollback.
+- Drawer-origin drag cleanup.
+- Reflow around widgets and full/blocked pages.
+- Icon size state updates and persistence.
+- Folder shape/background preference serialization and migration.
+- Wallpaper interval selection and no-immediate-repeat random selection.
+- Wallpaper scheduler enable/disable/reschedule behavior where testable.
+- Haptic policy through testable event routing where practical.
+
+Run the available Gradle unit tests and assembleDebug. Fix compile errors and failing tests caused by this change. If build tools or network access prevent a build, state that clearly and provide the exact command/output rather than claiming success.
+
+Before editing, make a backup or use version control. Make incremental changes and keep the project buildable after each milestone.
+
+Do not remove existing Google Feed, launcher app discovery, icon packs, app shortcuts, external widgets, backup/restore, gestures, or existing wallpaper presets.
+
+FINAL RESPONSE REQUIRED
+After implementation, provide:
+1. Root causes found for the reported bugs, with file/function references.
+2. Exact files changed.
+3. Features implemented.
+4. Tests run and actual results.
+5. Any feature that remains incomplete and why.
+6. Any manual Android device testing still required.
+
+Do not claim a feature is complete merely because a settings screen or visual preview exists. Verify the real state change and behavior.

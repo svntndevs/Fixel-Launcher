@@ -1,0 +1,8 @@
+{
+  "name": "Fixel launcher",
+  "description": "A Material You launcher with a Google-account-linked Discover feed on Page 0, At a Glance, app drawer, smart suggestions, folders, built-in widgets, wallpaper picker, and Lawnchair settings export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
