@@ -16,3 +16,15 @@
 local.properties
 .env
 debug.keystore
+
+# Signing keys and credentials
+*.jks
+*.keystore
+key.properties
+
+# Generated Android packages
+*.apk
+*.aab
+
+# Release artifacts
+/release/
