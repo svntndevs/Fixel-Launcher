@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -361,6 +362,11 @@ fun ExpandedFolderOverlay(
     onRenameFolder: (String) -> Unit,
     onReorderApp: (componentKey: String, targetIndex: Int) -> Unit = { _, _ -> },
     onRemoveAppFromFolder: (AppInfo) -> Unit = {},
+    onStartDragToHome: ((app: AppInfo, windowPos: Offset) -> Unit)? = null,
+    onDragToHomeMove: ((windowPos: Offset) -> Unit)? = null,
+    onDragToHomeEnd: ((commit: Boolean, windowPos: Offset) -> Unit)? = null,
+    onDragToHomeCancel: (() -> Unit)? = null,
+    isHandedOffToHomeExternal: Boolean = false,
     onAppClick: (AppInfo) -> Unit,
     onAppClickWithBounds: ((AppInfo, android.graphics.Rect?) -> Unit)? = null,
     onAppLongClick: (AppInfo) -> Unit
@@ -425,26 +431,42 @@ fun ExpandedFolderOverlay(
     var removePillWindowRect by remember(folder.id) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var draggingApp by remember(folder.id) { mutableStateOf<AppInfo?>(null) }
     var dragWindowPos by remember(folder.id) { mutableStateOf(Offset.Zero) }
-    val dragOutsideSlopPx = remember(density) { with(density) { 12.dp.toPx() } }
+    var handedOffToHome by remember(folder.id) { mutableStateOf(false) }
+    val pullUpThresholdPx = remember(density) { with(density) { 32.dp.toPx() } }
+    val minTopReachPx = remember(density) { with(density) { 48.dp.toPx() } }
+    val visuallyHandedOff = handedOffToHome || isHandedOffToHomeExternal
+    val canDragToHome = onStartDragToHome != null &&
+        onDragToHomeMove != null &&
+        onDragToHomeEnd != null
 
-    fun isRemoveDropPosition(winPos: Offset): Boolean {
+    val latestOnStartDragToHome by rememberUpdatedState(onStartDragToHome)
+    val latestOnDragToHomeMove by rememberUpdatedState(onDragToHomeMove)
+    val latestOnDragToHomeEnd by rememberUpdatedState(onDragToHomeEnd)
+    val latestOnDragToHomeCancel by rememberUpdatedState(onDragToHomeCancel)
+
+    fun isEjectToHomePosition(winPos: Offset): Boolean {
         val overPill = removePillWindowRect?.contains(winPos) == true
-        val outsideCard = isPointerOutsideFolderBounds(
-            pointerX = winPos.x,
+        return shouldEjectFolderAppToHome(
             pointerY = winPos.y,
-            bounds = folderCardWindowBounds,
-            slopPx = dragOutsideSlopPx
+            cardBounds = folderCardWindowBounds,
+            containerTopY = containerWindowTopLeft.y,
+            pullUpThresholdPx = pullUpThresholdPx,
+            minTopReachPx = minTopReachPx,
+            overExitPill = overPill
         )
-        return overPill || outsideCard
     }
 
-    val isRemoveTarget = draggingApp != null && isRemoveDropPosition(dragWindowPos)
+    val isExitTarget = draggingApp != null && !visuallyHandedOff && isEjectToHomePosition(dragWindowPos)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(backdropColor)
+            .graphicsLayer {
+                alpha = if (visuallyHandedOff) 0f else 1f
+            }
+            .background(if (visuallyHandedOff) Color.Transparent else backdropColor)
             .clickable(
+                enabled = !visuallyHandedOff,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {
@@ -578,27 +600,48 @@ fun ExpandedFolderOverlay(
                         innerPadV = innerPadV,
                         maxGridHeightDp = minOf(estimatedGridHeightDp, maxGridHeightDp),
                         draggingAppKey = draggingApp?.componentKey,
-                        suppressDropHighlight = isRemoveTarget,
+                        suppressDropHighlight = isExitTarget || visuallyHandedOff,
                         onStartDragApp = { app, winPos ->
+                            handedOffToHome = false
                             draggingApp = app
                             dragWindowPos = winPos
                         },
                         onMoveDragApp = { winPos ->
                             dragWindowPos = winPos
+                            val active = draggingApp
+                            if (active != null && canDragToHome) {
+                                if (!handedOffToHome && isEjectToHomePosition(winPos)) {
+                                    handedOffToHome = true
+                                    removePillWindowRect = null
+                                    onRenameFolder(titleText)
+                                    latestOnStartDragToHome?.invoke(active, winPos)
+                                } else if (handedOffToHome) {
+                                    latestOnDragToHomeMove?.invoke(winPos)
+                                }
+                            }
                         },
                         onFinishDragApp = { app, targetIndex, winPos ->
-                            val shouldRemove = isRemoveDropPosition(winPos)
+                            val wasHandedOff = handedOffToHome
+                            val shouldRemove = !wasHandedOff && !canDragToHome && isEjectToHomePosition(winPos)
+                            handedOffToHome = false
                             draggingApp = null
                             removePillWindowRect = null
-                            if (shouldRemove) {
+                            if (wasHandedOff) {
+                                latestOnDragToHomeEnd?.invoke(true, winPos)
+                            } else if (shouldRemove) {
                                 onRemoveAppFromFolder(app)
                             } else if (targetIndex != null) {
                                 onReorderApp(app.componentKey, targetIndex)
                             }
                         },
                         onCancelDragApp = {
+                            val wasHandedOff = handedOffToHome
+                            handedOffToHome = false
                             draggingApp = null
                             removePillWindowRect = null
+                            if (wasHandedOff) {
+                                latestOnDragToHomeCancel?.invoke()
+                            }
                         },
                         onAppClick = onAppClick,
                         onAppClickWithBounds = onAppClickWithBounds,
@@ -666,27 +709,48 @@ fun ExpandedFolderOverlay(
                         innerPadV = innerPadV,
                         maxGridHeightDp = minOf(estimatedGridHeightDp, maxGridHeightDp),
                         draggingAppKey = draggingApp?.componentKey,
-                        suppressDropHighlight = isRemoveTarget,
+                        suppressDropHighlight = isExitTarget || visuallyHandedOff,
                         onStartDragApp = { app, winPos ->
+                            handedOffToHome = false
                             draggingApp = app
                             dragWindowPos = winPos
                         },
                         onMoveDragApp = { winPos ->
                             dragWindowPos = winPos
+                            val active = draggingApp
+                            if (active != null && canDragToHome) {
+                                if (!handedOffToHome && isEjectToHomePosition(winPos)) {
+                                    handedOffToHome = true
+                                    removePillWindowRect = null
+                                    onRenameFolder(titleText)
+                                    latestOnStartDragToHome?.invoke(active, winPos)
+                                } else if (handedOffToHome) {
+                                    latestOnDragToHomeMove?.invoke(winPos)
+                                }
+                            }
                         },
                         onFinishDragApp = { app, targetIndex, winPos ->
-                            val shouldRemove = isRemoveDropPosition(winPos)
+                            val wasHandedOff = handedOffToHome
+                            val shouldRemove = !wasHandedOff && !canDragToHome && isEjectToHomePosition(winPos)
+                            handedOffToHome = false
                             draggingApp = null
                             removePillWindowRect = null
-                            if (shouldRemove) {
+                            if (wasHandedOff) {
+                                latestOnDragToHomeEnd?.invoke(true, winPos)
+                            } else if (shouldRemove) {
                                 onRemoveAppFromFolder(app)
                             } else if (targetIndex != null) {
                                 onReorderApp(app.componentKey, targetIndex)
                             }
                         },
                         onCancelDragApp = {
+                            val wasHandedOff = handedOffToHome
+                            handedOffToHome = false
                             draggingApp = null
                             removePillWindowRect = null
+                            if (wasHandedOff) {
+                                latestOnDragToHomeCancel?.invoke()
+                            }
                         },
                         onAppClick = onAppClick,
                         onAppClickWithBounds = onAppClickWithBounds,
@@ -695,18 +759,18 @@ fun ExpandedFolderOverlay(
                 }
             }
 
-            if (draggingApp != null) {
+            if (draggingApp != null && !visuallyHandedOff) {
                 Surface(
                     shape = CircleShape,
-                    color = if (isRemoveTarget) {
-                        MaterialTheme.colorScheme.errorContainer
+                    color = if (isExitTarget) {
+                        MaterialTheme.colorScheme.primaryContainer
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
                     },
                     border = BorderStroke(
-                        width = if (isRemoveTarget) 1.5.dp else 1.dp,
-                        color = if (isRemoveTarget) {
-                            MaterialTheme.colorScheme.error
+                        width = if (isExitTarget) 1.5.dp else 1.dp,
+                        color = if (isExitTarget) {
+                            MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.outlineVariant
                         }
@@ -733,24 +797,26 @@ fun ExpandedFolderOverlay(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Remove from folder",
-                            tint = if (isRemoveTarget) {
-                                MaterialTheme.colorScheme.onErrorContainer
+                            imageVector = if (canDragToHome) Icons.Rounded.Home else Icons.Rounded.DeleteOutline,
+                            contentDescription = "Move to Home",
+                            tint = if (isExitTarget) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = if (isRemoveTarget) {
+                            text = if (canDragToHome) {
+                                if (isExitTarget) "Move to Home" else "Drag up to move to Home"
+                            } else if (isExitTarget) {
                                 "Release to remove from folder"
                             } else {
-                                "Drag outside to remove"
+                                "Drag up to remove"
                             },
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (isRemoveTarget) {
-                                MaterialTheme.colorScheme.onErrorContainer
+                            color = if (isExitTarget) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             }
@@ -759,9 +825,9 @@ fun ExpandedFolderOverlay(
                 }
             }
 
-            // Floating drag preview for in-folder reordering or drag-out removal
+            // Floating drag preview for in-folder reordering before Home hand-off
             val floatingApp = draggingApp
-            if (floatingApp != null) {
+            if (floatingApp != null && !visuallyHandedOff) {
                 val previewBoxDp = (resolvedCompactIconDp + 16f).dp
                 val previewSizePx = with(density) { previewBoxDp.toPx() }
                 val localOffset = dragWindowPos - containerWindowTopLeft

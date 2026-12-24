@@ -91,9 +91,9 @@ enum class WidgetType(
 ) {
     WEATHER(
         displayName = "Weather",
-        description = "Current conditions, high/low, wind, humidity & forecast strip",
+        description = "Compact weather icon, temperature, condition & location",
         defaultSpanCols = 4,
-        defaultSpanRows = 3
+        defaultSpanRows = 1
     ),
     CALENDAR(
         displayName = "Calendar",

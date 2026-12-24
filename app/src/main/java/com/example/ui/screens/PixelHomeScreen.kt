@@ -156,7 +156,8 @@ import kotlin.math.roundToInt
 data class DrawerDragStartRequest(
     val requestId: Long,
     val app: AppInfo,
-    val startWindowPos: Offset
+    val startWindowPos: Offset,
+    val sourceFolderId: String? = null
 )
 
 data class DrawerDragMoveUpdate(
@@ -191,7 +192,8 @@ private sealed interface DragSource {
     }
 
     data class DrawerAppDrag(
-        val app: AppInfo
+        val app: AppInfo,
+        val sourceFolderId: String? = null
     ) : DragSource {
         override val spanCols: Int = 1
         override val spanRows: Int = 1
@@ -206,6 +208,7 @@ private data class ActiveHomeDrag(
     val hoveredCellIndex: Int? = null,
     val hoveredDockSlot: Int? = null,
     val isFolderMergeTarget: Boolean = false,
+    val preferredShiftDirection: Int = 0,
     val isRemoveTarget: Boolean = false,
     val canDrop: Boolean = false
 )
@@ -323,6 +326,9 @@ fun PixelHomeScreen(
     dragCancelSignal: Int = 0,
     onAddDrawerAppAtHomeCell: (AppInfo, Int, Int, Map<String, Int>) -> Unit = { _, _, _, _ -> },
     onPinDrawerAppToDockAt: (AppInfo, Int) -> Unit = { _, _ -> },
+    onMoveFolderAppToHomeCell: (String, AppInfo, Int, Int, Map<String, Int>) -> Unit = { _, _, _, _, _ -> },
+    onMoveFolderAppToDockAt: (String, AppInfo, Int) -> Unit = { _, _, _ -> },
+    onRemoveFolderApp: (String, AppInfo) -> Unit = { _, _ -> },
     onRemoveDockApp: (Int) -> Unit = {},
     onDrawerDragFinished: () -> Unit = {},
     onDrawerDragCancelled: () -> Unit = {},
@@ -419,6 +425,20 @@ fun PixelHomeScreen(
         }
     }
 
+    var lastHandledScrollSeq by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(state.scrollToHomePageRequest, pageCount) {
+        val req = state.scrollToHomePageRequest ?: return@LaunchedEffect
+        if (req.first == lastHandledScrollSeq) return@LaunchedEffect
+        val targetIndex = feedOffset + req.second.coerceAtLeast(0)
+        if (targetIndex < pageCount) {
+            lastHandledScrollSeq = req.first
+            val clampedTarget = targetIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            if (pagerState.currentPage != clampedTarget || pagerState.currentPageOffsetFraction != 0f) {
+                pagerState.animateScrollToPage(clampedTarget)
+            }
+        }
+    }
+
     val isOnFeedPage by remember(hasGoogleFeed) {
         derivedStateOf { hasGoogleFeed && pagerState.currentPage == 0 }
     }
@@ -503,6 +523,9 @@ fun PixelHomeScreen(
     val latestOnRemoveDockApp by rememberUpdatedState(onRemoveDockApp)
     val latestOnAddDrawerAppAtHomeCell by rememberUpdatedState(onAddDrawerAppAtHomeCell)
     val latestOnPinDrawerAppToDockAt by rememberUpdatedState(onPinDrawerAppToDockAt)
+    val latestOnMoveFolderAppToHomeCell by rememberUpdatedState(onMoveFolderAppToHomeCell)
+    val latestOnMoveFolderAppToDockAt by rememberUpdatedState(onMoveFolderAppToDockAt)
+    val latestOnRemoveFolderApp by rememberUpdatedState(onRemoveFolderApp)
     val latestOnDrawerDragFinished by rememberUpdatedState(onDrawerDragFinished)
     val latestOnDrawerDragCancelled by rememberUpdatedState(onDrawerDragCancelled)
     val latestOnToggleExternalOverlay by rememberUpdatedState(onToggleExternalWidgetOverlay)
@@ -609,7 +632,8 @@ fun PixelHomeScreen(
     }
 
     fun startDrag(source: DragSource, windowPos: Offset, previewWidthPx: Float, previewHeightPx: Float) {
-        if (latestState.openFolderId != null) {
+        val isFolderHandOff = source is DragSource.DrawerAppDrag && source.sourceFolderId != null
+        if (latestState.openFolderId != null && !isFolderHandOff) {
             if (source is DragSource.DrawerAppDrag) {
                 latestOnDrawerDragCancelled()
             }
@@ -652,6 +676,7 @@ fun PixelHomeScreen(
             hoveredCellIndex = hit.hoveredCellIndex,
             hoveredDockSlot = hit.hoveredDockSlot,
             isFolderMergeTarget = hit.isFolderMergeTarget,
+            preferredShiftDirection = hit.preferredShiftDirection,
             isRemoveTarget = hit.isRemoveTarget,
             canDrop = hit.canDrop
         )
@@ -686,6 +711,7 @@ fun PixelHomeScreen(
             current.hoveredCellIndex != hit.hoveredCellIndex ||
             current.hoveredDockSlot != hit.hoveredDockSlot ||
             current.isFolderMergeTarget != hit.isFolderMergeTarget ||
+            current.preferredShiftDirection != hit.preferredShiftDirection ||
             current.isRemoveTarget != hit.isRemoveTarget ||
             current.canDrop != hit.canDrop
         ) {
@@ -694,6 +720,7 @@ fun PixelHomeScreen(
                 hoveredCellIndex = hit.hoveredCellIndex,
                 hoveredDockSlot = hit.hoveredDockSlot,
                 isFolderMergeTarget = hit.isFolderMergeTarget,
+                preferredShiftDirection = hit.preferredShiftDirection,
                 isRemoveTarget = hit.isRemoveTarget,
                 canDrop = hit.canDrop
             )
@@ -746,9 +773,87 @@ fun PixelHomeScreen(
                 it.page == hit.hoveredHomePage &&
                 it.targetCell == hit.hoveredCellIndex
         }
-        val dropOverrides = if (hit.isFolderMergeTarget) emptyMap() else (matchingReflow?.overrides ?: emptyMap())
+        val dragKind = when (current.source) {
+            is DragSource.DrawerAppDrag -> DragItemKind.APP
+            is DragSource.DockAppDrag -> DragItemKind.APP
+            is DragSource.HomeItemDrag -> when (current.source.item) {
+                is HomeFolderItem -> DragItemKind.FOLDER
+                is HomeWidgetItem, is HomeExternalWidgetItem -> DragItemKind.WIDGET
+                else -> DragItemKind.APP
+            }
+        }
+        val immediateEdgeOverrides = if (
+            matchingReflow == null &&
+            !hit.isRemoveTarget &&
+            !hit.isFolderMergeTarget &&
+            hit.hoveredDockSlot == null &&
+            hit.hoveredHomePage != null &&
+            hit.hoveredCellIndex != null
+        ) {
+            val currentState = latestState
+            val draggedItem = (current.source as? DragSource.HomeItemDrag)?.item
+            val draggedOrigCell = if (draggedItem != null && draggedItem.page == hit.hoveredHomePage) {
+                draggedItem.cellIndex
+            } else {
+                null
+            }
+            val pageItems = currentState.homeItems.filter { it.page == hit.hoveredHomePage }
+            val cols = currentState.fixelSettings.gridColumns.coerceAtLeast(1)
+            val rows = currentState.fixelSettings.gridRows.coerceAtLeast(1)
+            val spanCols = current.source.spanCols.coerceAtLeast(1)
+            val spanRows = current.source.spanRows.coerceAtLeast(1)
+            val targetHitsWidget = if (dragKind != DragItemKind.WIDGET) {
+                pageItems.any { item ->
+                    item.id != draggedItem?.id && (item is HomeWidgetItem || item is HomeExternalWidgetItem) &&
+                        run {
+                            val sr = item.cellIndex / cols
+                            val sc = item.cellIndex % cols
+                            val scSpan = (item as? HomeWidgetItem)?.spanCols ?: (item as? HomeExternalWidgetItem)?.spanCols ?: 1
+                            val srSpan = (item as? HomeWidgetItem)?.spanRows ?: (item as? HomeExternalWidgetItem)?.spanRows ?: 1
+                            val tr = hit.hoveredCellIndex / cols
+                            val tc = hit.hoveredCellIndex % cols
+                            tr in sr until (sr + srSpan.coerceAtLeast(1)) &&
+                                tc in sc until (sc + scSpan.coerceAtLeast(1))
+                        }
+                }
+            } else {
+                false
+            }
+            if (dragKind == DragItemKind.WIDGET || hit.preferredShiftDirection != 0 || targetHitsWidget) {
+                computeWidgetAwareReflowOverrides(
+                    pageItems = pageItems,
+                    cols = cols,
+                    rows = rows,
+                    targetCell = hit.hoveredCellIndex,
+                    targetSpanCols = spanCols,
+                    targetSpanRows = spanRows,
+                    draggedItemId = draggedItem?.id,
+                    draggedOrigCellOnSamePage = draggedOrigCell,
+                    anchorFolders = false,
+                    preferredShiftDirection = hit.preferredShiftDirection
+                ) ?: emptyMap()
+            } else {
+                emptyMap()
+            }
+        } else {
+            emptyMap()
+        }
+        val dropOverrides = when {
+            hit.isFolderMergeTarget -> emptyMap()
+            matchingReflow != null -> matchingReflow.overrides
+            else -> immediateEdgeOverrides
+        }
         if (matchingReflow != null) {
             pendingCommitReflow = matchingReflow
+        } else if (immediateEdgeOverrides.isNotEmpty() &&
+            hit.hoveredHomePage != null &&
+            hit.hoveredCellIndex != null
+        ) {
+            pendingCommitReflow = ActiveReflowState(
+                page = hit.hoveredHomePage,
+                targetCell = hit.hoveredCellIndex,
+                overrides = immediateEdgeOverrides
+            )
         }
 
         if (hit.hoveredHomePage != null && hit.hoveredHomePage >= latestState.totalHomePages) {
@@ -778,7 +883,15 @@ fun PixelHomeScreen(
             when (val src = current.source) {
                 is DragSource.HomeItemDrag -> latestOnRemoveWidget(src.item.id)
                 is DragSource.DockAppDrag -> latestOnRemoveDockApp(src.dockIndex)
-                is DragSource.DrawerAppDrag -> latestOnDrawerDragCancelled()
+                is DragSource.DrawerAppDrag -> {
+                    val folderId = src.sourceFolderId
+                    if (folderId != null) {
+                        latestOnRemoveFolderApp(folderId, src.app)
+                        latestOnDrawerDragFinished()
+                    } else {
+                        latestOnDrawerDragCancelled()
+                    }
+                }
             }
             return
         }
@@ -799,11 +912,20 @@ fun PixelHomeScreen(
                 }
             }
             is DragSource.DrawerAppDrag -> {
+                val folderId = src.sourceFolderId
                 if (hit.hoveredDockSlot != null) {
-                    latestOnPinDrawerAppToDockAt(src.app, hit.hoveredDockSlot)
+                    if (folderId != null) {
+                        latestOnMoveFolderAppToDockAt(folderId, src.app, hit.hoveredDockSlot)
+                    } else {
+                        latestOnPinDrawerAppToDockAt(src.app, hit.hoveredDockSlot)
+                    }
                     latestOnDrawerDragFinished()
                 } else if (hit.hoveredHomePage != null && hit.hoveredCellIndex != null) {
-                    latestOnAddDrawerAppAtHomeCell(src.app, hit.hoveredHomePage, hit.hoveredCellIndex, dropOverrides)
+                    if (folderId != null) {
+                        latestOnMoveFolderAppToHomeCell(folderId, src.app, hit.hoveredHomePage, hit.hoveredCellIndex, dropOverrides)
+                    } else {
+                        latestOnAddDrawerAppAtHomeCell(src.app, hit.hoveredHomePage, hit.hoveredCellIndex, dropOverrides)
+                    }
                     latestOnDrawerDragFinished()
                 } else {
                     latestOnDrawerDragCancelled()
@@ -831,20 +953,25 @@ fun PixelHomeScreen(
         }
     }
 
-    // Start cross-surface drag from App Drawer -> immediately switch to Home Page 1
+    // Start cross-surface drag from App Drawer (switch to Page 1) or Folder (stay on current page)
     LaunchedEffect(drawerDragStartRequest?.requestId) {
         val req = drawerDragStartRequest ?: return@LaunchedEffect
-        val targetPagerIndex = feedOffset.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-        if (pagerState.currentPage != targetPagerIndex) {
-            pagerState.scrollToPage(targetPagerIndex)
+        val targetHomeIdx = if (req.sourceFolderId != null) {
+            latestTargetHomePage
+        } else {
+            val targetPagerIndex = feedOffset.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            if (pagerState.currentPage != targetPagerIndex) {
+                pagerState.scrollToPage(targetPagerIndex)
+            }
+            0
         }
-        val gridRect = viewportNormalizedGridRect(0)
+        val gridRect = viewportNormalizedGridRect(targetHomeIdx)
         val cols = latestState.fixelSettings.gridColumns.coerceAtLeast(1)
         val rows = latestState.fixelSettings.gridRows.coerceAtLeast(1)
         val cellW = (gridRect?.width ?: with(density) { 76.dp.toPx() * cols }) / cols
         val cellH = (gridRect?.height ?: with(density) { 88.dp.toPx() * rows }) / rows
         startDrag(
-            source = DragSource.DrawerAppDrag(app = req.app),
+            source = DragSource.DrawerAppDrag(app = req.app, sourceFolderId = req.sourceFolderId),
             windowPos = req.startWindowPos,
             previewWidthPx = cellW,
             previewHeightPx = cellH
@@ -956,7 +1083,8 @@ fun PixelHomeScreen(
         activeDrag?.hoveredCellIndex,
         activeDrag?.hoveredDockSlot,
         activeDrag?.isRemoveTarget,
-        activeDrag?.isFolderMergeTarget
+        activeDrag?.isFolderMergeTarget,
+        activeDrag?.preferredShiftDirection
     ) {
         val drag = activeDrag
         if (drag == null ||
@@ -1001,21 +1129,36 @@ fun PixelHomeScreen(
         val cols = currentState.fixelSettings.gridColumns.coerceAtLeast(1)
         val rows = currentState.fixelSettings.gridRows.coerceAtLeast(1)
 
-        val computed = computeHomeReflowOverrides(
+        val computed = computeWidgetAwareReflowOverrides(
             pageItems = pageItems,
             cols = cols,
             rows = rows,
             targetCell = targetCell,
+            targetSpanCols = drag.source.spanCols.coerceAtLeast(1),
+            targetSpanRows = drag.source.spanRows.coerceAtLeast(1),
             draggedItemId = draggedItem?.id,
             draggedOrigCellOnSamePage = draggedOrigCell,
-            anchorFolders = dragKind == DragItemKind.APP
+            anchorFolders = false,
+            preferredShiftDirection = drag.preferredShiftDirection
         )
         if (computed.isNullOrEmpty()) {
             activeReflow = null
             return@LaunchedEffect
         }
 
-        val dwellMs = if (draggedItem is HomeFolderItem) 240L else 420L
+        val movesWidget = computed.keys.any { id ->
+            pageItems.any { it.id == id && (it is HomeWidgetItem || it is HomeExternalWidgetItem) }
+        }
+        val dwellMs = if (
+            draggedItem is HomeFolderItem ||
+            dragKind == DragItemKind.WIDGET ||
+            drag.preferredShiftDirection != 0 ||
+            movesWidget
+        ) {
+            180L
+        } else {
+            420L
+        }
         delay(dwellMs)
 
         val stillDrag = activeDrag
@@ -1050,6 +1193,7 @@ fun PixelHomeScreen(
             hoveredCellIndex = hit.hoveredCellIndex,
             hoveredDockSlot = hit.hoveredDockSlot,
             isFolderMergeTarget = hit.isFolderMergeTarget,
+            preferredShiftDirection = hit.preferredShiftDirection,
             isRemoveTarget = hit.isRemoveTarget,
             canDrop = hit.canDrop
         )
@@ -1702,7 +1846,13 @@ fun PixelHomeScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = if (draggingNow?.source is DragSource.DrawerAppDrag) "Cancel" else "Remove",
+                            text = if (draggingNow?.source is DragSource.DrawerAppDrag &&
+                                (draggingNow.source as DragSource.DrawerAppDrag).sourceFolderId == null
+                            ) {
+                                "Cancel"
+                            } else {
+                                "Remove"
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isOverRemove) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
@@ -1751,7 +1901,7 @@ fun PixelHomeScreen(
                     }
 
                     if (fixel.dockEnabled) {
-                        val dockSlots = fixel.dockIconCount.coerceIn(3, 6)
+                        val dockSlots = fixel.dockIconCount.coerceIn(3, 7)
                         val dockIconSize = computeDockIconSizeDp(
                             requestedHomeIconDp = fixel.dockIconSizeDp,
                             dockSlots = dockSlots
@@ -1797,40 +1947,53 @@ fun PixelHomeScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (app != null) {
-                                        AppIconItem(
-                                            app = app,
-                                            appIconCache = appIconCache,
-                                            iconSize = dockIconSize,
-                                            showLabel = fixel.showDockLabels,
-                                            labelColor = Color.White,
-                                            hasTextShadow = true,
-                                            visualStyle = fixel.toHomeIconVisualStyle(app.packageName),
-                                            onClick = {
-                                                onAppClick(app)
-                                            },
-                                            onClickWithBounds = onAppClickWithBounds?.let { handler ->
-                                                { bounds -> handler(app, bounds) }
-                                            },
-                                            onLongClick = {
-                                                onAppLongClick(ContextMenuTarget(app = app, isInDock = true))
-                                            },
-                                            dragKey = "dock_${idx}_${app.componentKey}",
-                                            onDragStart = { winPos ->
-                                                startDrag(
-                                                    source = DragSource.DockAppDrag(dockIndex = idx, app = app),
-                                                    windowPos = winPos,
-                                                    previewWidthPx = dockSlotSizePx,
-                                                    previewHeightPx = dockSlotSizePx
-                                                )
-                                            },
-                                            onDragMove = ::updateDrag,
-                                            onDragEnd = ::finishDrag,
-                                            onDragCancel = ::cancelDrag,
-                                            hapticsEnabled = fixel.hapticFeedback,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .alpha(if (isBeingDragged) 0f else 1f)
-                                        )
+                                        androidx.compose.runtime.key(
+                                            idx,
+                                            app.componentKey,
+                                            fixel.activeIconPackId,
+                                            fixel.perAppIconPackOverrides[app.packageName],
+                                            fixel.iconShape,
+                                            fixel.monochromeThemedIcons
+                                        ) {
+                                            AppIconItem(
+                                                app = app,
+                                                appIconCache = appIconCache,
+                                                iconSize = dockIconSize,
+                                                showLabel = fixel.showDockLabels,
+                                                labelColor = Color.White,
+                                                hasTextShadow = true,
+                                                visualStyle = fixel.toHomeIconVisualStyle(
+                                                    packageName = app.packageName,
+                                                    labelTextScale = fixel.textScale,
+                                                    twoLineLabels = state.settings.twoLineLabels
+                                                ),
+                                                onClick = {
+                                                    onAppClick(app)
+                                                },
+                                                onClickWithBounds = onAppClickWithBounds?.let { handler ->
+                                                    { bounds -> handler(app, bounds) }
+                                                },
+                                                onLongClick = {
+                                                    onAppLongClick(ContextMenuTarget(app = app, isInDock = true))
+                                                },
+                                                dragKey = "dock_${idx}_${app.componentKey}",
+                                                onDragStart = { winPos ->
+                                                    startDrag(
+                                                        source = DragSource.DockAppDrag(dockIndex = idx, app = app),
+                                                        windowPos = winPos,
+                                                        previewWidthPx = dockSlotSizePx,
+                                                        previewHeightPx = dockSlotSizePx
+                                                    )
+                                                },
+                                                onDragMove = ::updateDrag,
+                                                onDragEnd = ::finishDrag,
+                                                onDragCancel = ::cancelDrag,
+                                                hapticsEnabled = fixel.hapticFeedback,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .alpha(if (isBeingDragged) 0f else 1f)
+                                            )
+                                        }
                                     } else {
                                         Spacer(
                                             modifier = Modifier.height(
@@ -2659,11 +2822,7 @@ private fun WorkspaceGridPage(
         // Render placed apps, folders, and widgets
         pageItems.forEach { item ->
             androidx.compose.runtime.key(item.id) {
-                val effectiveCellIndex = if (item is HomeAppItem || item is HomeFolderItem) {
-                    reflowOverrides[item.id] ?: item.cellIndex
-                } else {
-                    item.cellIndex
-                }
+                val effectiveCellIndex = reflowOverrides[item.id] ?: item.cellIndex
                 val r = (effectiveCellIndex / cols).coerceIn(0, rows - 1)
                 val c = (effectiveCellIndex % cols).coerceIn(0, cols - 1)
                 val isBeingDragged = draggedHomeItemId == item.id

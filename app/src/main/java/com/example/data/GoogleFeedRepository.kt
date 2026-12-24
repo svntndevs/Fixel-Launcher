@@ -243,12 +243,30 @@ class GoogleFeedRepository {
                 .mapValues { (_, list) ->
                     list.count { !it.link.contains("news.google.com/rss/articles", ignoreCase = true) }
                 }
-            val finalArticles = allEnriched
+            val filteredArticles = allEnriched
                 .filter { article ->
                     val isWrapper = article.link.contains("news.google.com/rss/articles", ignoreCase = true)
                     !isWrapper || (directCountByBucket[bucketKeyFor(article)] ?: 0) < 4
                 }
                 .ifEmpty { allEnriched }
+
+            // Ensure the hero (index 0) card always leads with a story that has a preview photo
+            val finalArticles = if (filteredArticles.firstOrNull()?.imageUrl.isNullOrBlank()) {
+                val heroIdx = filteredArticles.indexOfFirst { !it.imageUrl.isNullOrBlank() }
+                if (heroIdx > 0) {
+                    val hero = filteredArticles[heroIdx]
+                    buildList(filteredArticles.size) {
+                        add(hero)
+                        filteredArticles.forEachIndexed { idx, item ->
+                            if (idx != heroIdx) add(item)
+                        }
+                    }
+                } else {
+                    filteredArticles
+                }
+            } else {
+                filteredArticles
+            }
 
             FeedLoadResult.Success(finalArticles)
         } else {
@@ -631,6 +649,7 @@ class GoogleFeedRepository {
         var sourceUrl: String? = null
         var descriptionHtml = ""
         var mediaImageUrl: String? = null
+        var mediaImageWidth = 0
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
@@ -647,6 +666,7 @@ class GoogleFeedRepository {
                             sourceUrl = null
                             descriptionHtml = ""
                             mediaImageUrl = null
+                            mediaImageWidth = 0
                         }
                         "title" -> if (insideItem) title = safeNextText(parser)
                         "link" -> if (insideItem) {
@@ -672,8 +692,9 @@ class GoogleFeedRepository {
                         }
                         "news:image" -> if (insideItem) {
                             val candidate = normalizeImageUrl(safeNextText(parser), link)
-                            if (candidate != null) {
+                            if (candidate != null && !isLikelyUnusableImageUrl(candidate)) {
                                 mediaImageUrl = candidate
+                                mediaImageWidth = maxOf(mediaImageWidth, 600)
                             }
                         }
                         "media:content", "media:thumbnail", "enclosure" -> if (insideItem) {
@@ -682,9 +703,17 @@ class GoogleFeedRepository {
                                 link
                             )
                             val mimeType = parser.getAttributeValue(null, "type")?.lowercase().orEmpty()
-                            val isImage = mimeType.isEmpty() || mimeType.startsWith("image/")
-                            if (candidate != null && isImage && mediaImageUrl == null) {
-                                mediaImageUrl = candidate
+                            val medium = parser.getAttributeValue(null, "medium")?.lowercase().orEmpty()
+                            val width = parser.getAttributeValue(null, "width")?.toIntOrNull() ?: 0
+                            val height = parser.getAttributeValue(null, "height")?.toIntOrNull() ?: 0
+                            val isImage = (mimeType.isEmpty() || mimeType.startsWith("image/")) &&
+                                (medium.isEmpty() || medium == "image")
+                            val isTiny = (width in 1..119) || (height in 1..89)
+                            if (candidate != null && isImage && !isTiny && !isLikelyUnusableImageUrl(candidate)) {
+                                if (mediaImageUrl == null || width > mediaImageWidth) {
+                                    mediaImageUrl = candidate
+                                    mediaImageWidth = width
+                                }
                             }
                         }
                     }
@@ -797,9 +826,15 @@ class GoogleFeedRepository {
             val resolvedUrl = upgradeToHttps(conn.url?.toString() ?: article.link)
             if (code in 200..299) {
                 val htmlChunk = conn.inputStream.bufferedReader().use { reader ->
-                    val buf = CharArray(32_768)
-                    val read = reader.read(buf)
-                    if (read > 0) String(buf, 0, read) else ""
+                    val sb = StringBuilder()
+                    val buf = CharArray(8_192)
+                    while (sb.length < 131_072) {
+                        val read = reader.read(buf)
+                        if (read <= 0) break
+                        sb.append(buf, 0, read)
+                        if (sb.contains("</head>", ignoreCase = true)) break
+                    }
+                    sb.toString()
                 }
                 conn.disconnect()
 
@@ -812,7 +847,7 @@ class GoogleFeedRepository {
                     ?: extractMetaContent(htmlChunk, "twitter:description")
 
                 val validImage = normalizeImageUrl(rawMetaImage, resolvedUrl)
-                    ?.takeIf { !it.contains("googleusercontent.com/s2/favicons", ignoreCase = true) }
+                    ?.takeIf { !isLikelyUnusableImageUrl(it) }
 
                 val cleanDesc = ogDesc
                     ?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_LEGACY).toString() }
@@ -877,6 +912,16 @@ class GoogleFeedRepository {
             else -> return null
         }
         return absolute
+    }
+
+    private fun isLikelyUnusableImageUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("googleusercontent.com/s2/favicons") ||
+            lower.endsWith(".svg") ||
+            lower.endsWith(".ico") ||
+            lower.contains("1x1") ||
+            lower.contains("pixel.") ||
+            lower.contains("/favicon")
     }
 
     private fun upgradeToHttps(url: String): String {

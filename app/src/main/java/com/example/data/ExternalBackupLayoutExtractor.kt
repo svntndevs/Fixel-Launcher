@@ -245,15 +245,29 @@ internal object ExternalBackupLayoutExtractor {
         return normalizeAndPlaceItems(rawEntries, gridCols, gridRows)
     }
 
+    data class XmlLayoutExtract(
+        val dockKeys: List<String> = emptyList(),
+        val homeItems: List<HomeItem> = emptyList()
+    )
+
     fun extractFromXml(
         xml: String,
         installedApps: List<AppInfo>,
         gridCols: Int,
         gridRows: Int,
         matchApp: (String, List<AppInfo>) -> AppInfo?
-    ): List<HomeItem> {
-        if (installedApps.isEmpty()) return emptyList()
+    ): List<HomeItem> = extractXmlLayout(xml, installedApps, gridCols, gridRows, matchApp).homeItems
+
+    fun extractXmlLayout(
+        xml: String,
+        installedApps: List<AppInfo>,
+        gridCols: Int,
+        gridRows: Int,
+        matchApp: (String, List<AppInfo>) -> AppInfo?
+    ): XmlLayoutExtract {
+        if (installedApps.isEmpty()) return XmlLayoutExtract()
         val rawEntries = mutableListOf<RawLayoutEntry>()
+        val dockPairs = mutableListOf<Pair<Int, String>>()
         runCatching {
             val parser = Xml.newPullParser()
             parser.setInput(StringReader(xml))
@@ -285,7 +299,12 @@ internal object ExternalBackupLayoutExtractor {
                                         if (matched.componentKey !in activeFolderApps) {
                                             activeFolderApps.add(matched.componentKey)
                                         }
-                                    } else if (container != -101) {
+                                    } else if (container == -101) {
+                                        val screen = (attrInt(parser, "screen", "page") ?: 0).coerceAtLeast(0)
+                                        val cellX = attrInt(parser, "cellX", "x", "col", "rank") ?: dockPairs.size
+                                        val order = screen * 100 + cellX
+                                        dockPairs.add(order to matched.componentKey)
+                                    } else {
                                         rawEntries.add(
                                             RawLayoutEntry(
                                                 isFolder = false,
@@ -325,7 +344,11 @@ internal object ExternalBackupLayoutExtractor {
                 event = parser.next()
             }
         }
-        return normalizeAndPlaceItems(rawEntries, gridCols, gridRows)
+        val dockKeys = dockPairs.sortedBy { it.first }.map { it.second }.distinct()
+        return XmlLayoutExtract(
+            dockKeys = dockKeys,
+            homeItems = normalizeAndPlaceItems(rawEntries, gridCols, gridRows)
+        )
     }
 
     private fun collectFromJsonObject(

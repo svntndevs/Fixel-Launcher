@@ -294,4 +294,23 @@ fun isPointerOutsideFolderBounds(
         pointerY > bounds.bottom + safeSlop
 }
 
-
+/**
+ * Returns true once the user drags an app far enough upward above the folder card
+ * (or into the top drag-out pill) so normal reordering inside the folder stays undisturbed.
+ */
+fun shouldEjectFolderAppToHome(
+    pointerY: Float,
+    cardBounds: FolderAnchorBounds?,
+    containerTopY: Float,
+    pullUpThresholdPx: Float,
+    minTopReachPx: Float,
+    overExitPill: Boolean = false
+): Boolean {
+    if (overExitPill) return true
+    if (cardBounds == null) return false
+    val triggerY = maxOf(
+        containerTopY + minTopReachPx.coerceAtLeast(0f),
+        cardBounds.top - pullUpThresholdPx.coerceAtLeast(0f)
+    )
+    return pointerY < triggerY
+}

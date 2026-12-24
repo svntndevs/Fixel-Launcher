@@ -347,7 +347,7 @@ class HomeDragControllerTest {
                 isFolderMergeTarget = false
             )
         )
-        assertFalse(
+        assertTrue(
             WorkspaceDropEvaluator.shouldAllowWorkspaceReflow(
                 dragKind = DragItemKind.WIDGET,
                 isFolderMergeTarget = false
@@ -499,5 +499,166 @@ class HomeDragControllerTest {
                 allowCellFallbackSnap = false
             )
         )
+    }
+
+    @Test
+    fun `edge replace zones set preferred shift direction instead of folder merge`() {
+        val folder = HomeFolderItem(
+            id = "f1",
+            title = "Social",
+            appComponentKeys = listOf("pkg/a", "pkg/b"),
+            page = 0,
+            cellIndex = 1 // col 1 in 4-col grid over [40..1040] -> x in [290..540]
+        )
+        // Left edge of col 1 (x = 305 -> relX = 0.06) -> shift target right (+1), do NOT merge
+        val leftEdgeHit = WorkspaceDropEvaluator.evaluateDropTarget(
+            pointerX = 305f,
+            pointerY = 260f,
+            kind = DragItemKind.APP,
+            spanCols = 1,
+            spanRows = 1,
+            draggedItemId = "drag_app",
+            targetHomePage = 0,
+            onFeedPage = false,
+            allowGridDrop = true,
+            cols = 4,
+            rows = 5,
+            pageItems = listOf(folder),
+            removeZoneBottomY = 120f,
+            dockRect = dockRect,
+            dockEnabled = true,
+            dockCols = 5,
+            dockSlopPx = 10f,
+            gridRect = gridRect,
+            gridSlopPx = 8f
+        )
+        assertTrue(leftEdgeHit.canDrop)
+        assertFalse(leftEdgeHit.isFolderMergeTarget)
+        assertEquals(1, leftEdgeHit.preferredShiftDirection)
+
+        // Right edge of col 1 (x = 525 -> relX = 0.94) -> shift target left (-1), do NOT merge
+        val rightEdgeHit = WorkspaceDropEvaluator.evaluateDropTarget(
+            pointerX = 525f,
+            pointerY = 260f,
+            kind = DragItemKind.APP,
+            spanCols = 1,
+            spanRows = 1,
+            draggedItemId = "drag_app",
+            targetHomePage = 0,
+            onFeedPage = false,
+            allowGridDrop = true,
+            cols = 4,
+            rows = 5,
+            pageItems = listOf(folder),
+            removeZoneBottomY = 120f,
+            dockRect = dockRect,
+            dockEnabled = true,
+            dockCols = 5,
+            dockSlopPx = 10f,
+            gridRect = gridRect,
+            gridSlopPx = 8f
+        )
+        assertTrue(rightEdgeHit.canDrop)
+        assertFalse(rightEdgeHit.isFolderMergeTarget)
+        assertEquals(-1, rightEdgeHit.preferredShiftDirection)
+
+        // Center of col 1 (x = 415 -> relX = 0.50) -> merge into folder, no shift preference
+        val centerHit = WorkspaceDropEvaluator.evaluateDropTarget(
+            pointerX = 415f,
+            pointerY = 260f,
+            kind = DragItemKind.APP,
+            spanCols = 1,
+            spanRows = 1,
+            draggedItemId = "drag_app",
+            targetHomePage = 0,
+            onFeedPage = false,
+            allowGridDrop = true,
+            cols = 4,
+            rows = 5,
+            pageItems = listOf(folder),
+            removeZoneBottomY = 120f,
+            dockRect = dockRect,
+            dockEnabled = true,
+            dockCols = 5,
+            dockSlopPx = 10f,
+            gridRect = gridRect,
+            gridSlopPx = 8f
+        )
+        assertTrue(centerHit.canDrop)
+        assertTrue(centerHit.isFolderMergeTarget)
+        assertEquals(0, centerHit.preferredShiftDirection)
+    }
+
+    @Test
+    fun `folder drag-out only triggers when pulled far enough upward or onto exit pill`() {
+        val cardBounds = com.example.ui.components.FolderAnchorBounds(
+            left = 100f,
+            top = 500f,
+            right = 980f,
+            bottom = 1100f
+        )
+        // Reordering inside the folder or right above the header does NOT eject
+        assertFalse(
+            com.example.ui.components.shouldEjectFolderAppToHome(
+                pointerY = 700f,
+                cardBounds = cardBounds,
+                containerTopY = 0f,
+                pullUpThresholdPx = 96f,
+                minTopReachPx = 120f
+            )
+        )
+        assertFalse(
+            com.example.ui.components.shouldEjectFolderAppToHome(
+                pointerY = 460f,
+                cardBounds = cardBounds,
+                containerTopY = 0f,
+                pullUpThresholdPx = 96f,
+                minTopReachPx = 120f
+            )
+        )
+        // Dragging further up past card top - threshold ejects cleanly to Home
+        assertTrue(
+            com.example.ui.components.shouldEjectFolderAppToHome(
+                pointerY = 390f,
+                cardBounds = cardBounds,
+                containerTopY = 0f,
+                pullUpThresholdPx = 96f,
+                minTopReachPx = 120f
+            )
+        )
+        // Over exit pill ejects even for tall / full-screen folders
+        assertTrue(
+            com.example.ui.components.shouldEjectFolderAppToHome(
+                pointerY = 600f,
+                cardBounds = cardBounds,
+                containerTopY = 0f,
+                pullUpThresholdPx = 96f,
+                minTopReachPx = 120f,
+                overExitPill = true
+            )
+        )
+    }
+
+    @Test
+    fun `normalizeSingleAndEmptyFolders unwraps one-icon folders and drops empty ones`() {
+        val normalized = com.example.ui.normalizeSingleAndEmptyFolders(
+            listOf(
+                HomeFolderItem("f_empty", "Empty", emptyList(), page = 0, cellIndex = 0),
+                HomeFolderItem("f_one", "Single", listOf("pkg/a"), page = 1, cellIndex = 3),
+                HomeFolderItem("f_dup", "Dup", listOf("pkg/b", "pkg/b"), page = 0, cellIndex = 4),
+                HomeFolderItem("f_two", "Pair", listOf("pkg/c", "pkg/d"), page = 0, cellIndex = 5),
+                HomeAppItem("a1", "pkg/e", page = 0, cellIndex = 6)
+            )
+        )
+        assertEquals(4, normalized.size)
+        assertTrue(normalized.none { it.id == "f_empty" })
+        val unwrappedOne = normalized.first { it.id == "f_one" } as HomeAppItem
+        assertEquals("pkg/a", unwrappedOne.componentKey)
+        assertEquals(1, unwrappedOne.page)
+        assertEquals(3, unwrappedOne.cellIndex)
+        val unwrappedDup = normalized.first { it.id == "f_dup" } as HomeAppItem
+        assertEquals("pkg/b", unwrappedDup.componentKey)
+        val keptFolder = normalized.first { it.id == "f_two" } as HomeFolderItem
+        assertEquals(listOf("pkg/c", "pkg/d"), keptFolder.appComponentKeys)
     }
 }

@@ -1229,18 +1229,26 @@ private fun DiscoverHeroPreviewCard(
                     .height(196.dp)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             ) {
-                var imageFailed by remember(article.imageUrl) { mutableStateOf(false) }
+                var imageFailed by remember(article.id, article.imageUrl) { mutableStateOf(false) }
                 val heroUrl = article.imageUrl
                 if (!heroUrl.isNullOrBlank() && !imageFailed) {
                     val context = LocalContext.current
-                    val heroRequest = remember(heroUrl, context) {
+                    val referer = remember(article.link) {
+                        runCatching {
+                            val u = android.net.Uri.parse(article.link)
+                            if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else null
+                        }.getOrNull()
+                    }
+                    val heroRequest = remember(heroUrl, referer, context) {
                         ImageRequest.Builder(context)
                             .data(heroUrl)
                             .crossfade(true)
-                            .addHeader(
-                                "User-Agent",
-                                "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
-                            )
+                            .allowHardware(false)
+                            .apply {
+                                if (!referer.isNullOrBlank()) {
+                                    addHeader("Referer", referer)
+                                }
+                            }
                             .build()
                     }
                     SubcomposeAsyncImage(
@@ -1249,6 +1257,9 @@ private fun DiscoverHeroPreviewCard(
                         contentScale = ContentScale.Crop,
                         onError = { imageFailed = true },
                         loading = {
+                            HeroBannerPlaceholder(article = article)
+                        },
+                        error = {
                             HeroBannerPlaceholder(article = article)
                         },
                         modifier = Modifier.fillMaxSize()
@@ -1385,18 +1396,26 @@ private fun DiscoverCompactPreviewCard(
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     contentAlignment = Alignment.Center
                 ) {
-                    var thumbFailed by remember(article.imageUrl) { mutableStateOf(false) }
+                    var thumbFailed by remember(article.id, article.imageUrl) { mutableStateOf(false) }
                     val thumbUrl = article.imageUrl
                     if (!thumbUrl.isNullOrBlank() && !thumbFailed) {
                         val context = LocalContext.current
-                        val thumbRequest = remember(thumbUrl, context) {
+                        val referer = remember(article.link) {
+                            runCatching {
+                                val u = android.net.Uri.parse(article.link)
+                                if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else null
+                            }.getOrNull()
+                        }
+                        val thumbRequest = remember(thumbUrl, referer, context) {
                             ImageRequest.Builder(context)
                                 .data(thumbUrl)
                                 .crossfade(true)
-                                .addHeader(
-                                    "User-Agent",
-                                    "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
-                                )
+                                .allowHardware(false)
+                                .apply {
+                                    if (!referer.isNullOrBlank()) {
+                                        addHeader("Referer", referer)
+                                    }
+                                }
                                 .build()
                         }
                         SubcomposeAsyncImage(
@@ -1405,6 +1424,9 @@ private fun DiscoverCompactPreviewCard(
                             contentScale = ContentScale.Crop,
                             onError = { thumbFailed = true },
                             loading = {
+                                CompactThumbFallback(source = article.source)
+                            },
+                            error = {
                                 CompactThumbFallback(source = article.source)
                             },
                             modifier = Modifier.fillMaxSize()

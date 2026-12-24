@@ -34,6 +34,7 @@ data class GridDropEvaluation(
     val hoveredCellIndex: Int? = null,
     val hoveredDockSlot: Int? = null,
     val isFolderMergeTarget: Boolean = false,
+    val preferredShiftDirection: Int = 0, // -1 = shift target left (drag on right), +1 = shift target right (drag on left)
     val isRemoveTarget: Boolean = false,
     val canDrop: Boolean = false
 )
@@ -360,7 +361,33 @@ object WorkspaceDropEvaluator {
             }
             val desiredCol = (rawCol - spanCols / 2).coerceIn(0, cols - spanCols)
             val desiredRow = (rawRow - spanRows / 2).coerceIn(0, rows - spanRows)
+            val desiredCell = desiredRow * cols + desiredCol
             val occupied = computeOccupiedCells(filteredPageItems, cols, rows)
+            if (canPlaceSpanAt(desiredRow, desiredCol, spanCols, spanRows, cols, rows, occupied)) {
+                return GridDropEvaluation(
+                    hoveredHomePage = targetHomePage,
+                    hoveredCellIndex = desiredCell,
+                    canDrop = true
+                )
+            }
+            // Prefer moving colliding items/widgets out of the way right where the user dragged
+            val reflowPlan = computeWidgetAwareReflowOverrides(
+                pageItems = filteredPageItems,
+                cols = cols,
+                rows = rows,
+                targetCell = desiredCell,
+                targetSpanCols = spanCols,
+                targetSpanRows = spanRows,
+                draggedItemId = draggedItemId,
+                draggedOrigCellOnSamePage = null
+            )
+            if (reflowPlan != null) {
+                return GridDropEvaluation(
+                    hoveredHomePage = targetHomePage,
+                    hoveredCellIndex = desiredCell,
+                    canDrop = true
+                )
+            }
             val validCell = findWidgetPlacement(
                 desiredCol = desiredCol,
                 desiredRow = desiredRow,
@@ -379,7 +406,7 @@ object WorkspaceDropEvaluator {
             } else {
                 GridDropEvaluation(
                     hoveredHomePage = targetHomePage,
-                    hoveredCellIndex = desiredRow * cols + desiredCol,
+                    hoveredCellIndex = desiredCell,
                     canDrop = false
                 )
             }
@@ -406,24 +433,49 @@ object WorkspaceDropEvaluator {
         }
 
         val isWidgetOccupant = occupant is HomeWidgetItem || occupant is HomeExternalWidgetItem
+        val canReflowWidget = if (isWidgetOccupant) {
+            computeWidgetAwareReflowOverrides(
+                pageItems = filteredPageItems,
+                cols = cols,
+                rows = rows,
+                targetCell = targetCell,
+                targetSpanCols = 1,
+                targetSpanRows = 1,
+                draggedItemId = draggedItemId,
+                draggedOrigCellOnSamePage = null
+            ) != null
+        } else {
+            false
+        }
+        val isSingleCellOccupant = occupant is HomeAppItem || occupant is HomeFolderItem
+        val cellRelX = ((relX * cols) - rawCol).coerceIn(0f, 1f)
+        val preferredShiftDirection = when {
+            !isSingleCellOccupant -> 0
+            cellRelX > (1f - EDGE_REPLACE_ZONE_FRACTION) -> -1 // dragged icon on right -> shift target left
+            cellRelX < EDGE_REPLACE_ZONE_FRACTION -> 1         // dragged icon on left -> shift target right
+            else -> 0
+        }
         val isFolderMerge = !isWidgetOccupant &&
             kind == DragItemKind.APP &&
-            (occupant is HomeAppItem || occupant is HomeFolderItem)
+            isSingleCellOccupant &&
+            preferredShiftDirection == 0
 
         return GridDropEvaluation(
             hoveredHomePage = targetHomePage,
             hoveredCellIndex = targetCell,
             isFolderMergeTarget = isFolderMerge,
-            canDrop = !isWidgetOccupant
+            preferredShiftDirection = preferredShiftDirection,
+            canDrop = !isWidgetOccupant || canReflowWidget
         )
     }
 
+    const val EDGE_REPLACE_ZONE_FRACTION = 0.22f
     const val FOLDER_GROUP_DWELL_MS = 1000L
 
     fun shouldAllowWorkspaceReflow(
         dragKind: DragItemKind,
         isFolderMergeTarget: Boolean
-    ): Boolean = dragKind != DragItemKind.WIDGET && !isFolderMergeTarget
+    ): Boolean = !isFolderMergeTarget
 
     fun shouldStartFolderDwell(
         dragKind: DragItemKind,

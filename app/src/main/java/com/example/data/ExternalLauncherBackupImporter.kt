@@ -155,13 +155,13 @@ object ExternalLauncherBackupImporter {
             val xmlMap = parseSharedPrefsXml(trimmed)
                 ?: return Result.failure(IllegalArgumentException("Could not parse XML preferences backup"))
             val source = detectSourceFromMapAndText(xmlMap, trimmed, fileNameHint)
-            val xmlHomeItems = ExternalBackupLayoutExtractor.extractFromXml(
+            val xmlExtract = ExternalBackupLayoutExtractor.extractXmlLayout(
                 xml = trimmed,
                 installedApps = installedApps,
                 gridCols = currentSettings.gridColumns,
                 gridRows = currentSettings.gridRows,
                 matchApp = ::matchAppFromIntentOrPackage
-            ).takeIf { it.isNotEmpty() }
+            )
             return mapKeyValuesToRestoreResult(
                 source = source,
                 entries = xmlMap,
@@ -169,7 +169,8 @@ object ExternalLauncherBackupImporter {
                 currentSettings = currentSettings,
                 installedApps = installedApps,
                 availableIconPacks = availableIconPacks,
-                extraHomeItems = xmlHomeItems
+                extraDockKeys = xmlExtract.dockKeys.takeIf { it.isNotEmpty() },
+                extraHomeItems = xmlExtract.homeItems.takeIf { it.isNotEmpty() }
             )
         }
 
@@ -318,16 +319,26 @@ object ExternalLauncherBackupImporter {
             }
         }
 
-        val xmlHomeItems = if (homeItemsFromDb.isEmpty() && xmlRawCandidates.isNotEmpty()) {
-            xmlRawCandidates.flatMap { xml ->
-                ExternalBackupLayoutExtractor.extractFromXml(
+        val xmlExtracts = if (xmlRawCandidates.isNotEmpty()) {
+            xmlRawCandidates.map { xml ->
+                ExternalBackupLayoutExtractor.extractXmlLayout(
                     xml = xml,
                     installedApps = installedApps,
                     gridCols = currentSettings.gridColumns,
                     gridRows = currentSettings.gridRows,
                     matchApp = ::matchAppFromIntentOrPackage
                 )
-            }.takeIf { it.isNotEmpty() }
+            }
+        } else {
+            emptyList()
+        }
+        if (dockKeysFromDb.isEmpty()) {
+            xmlExtracts.flatMap { it.dockKeys }.forEach { key ->
+                if (key !in dockKeysFromDb) dockKeysFromDb.add(key)
+            }
+        }
+        val xmlHomeItems = if (homeItemsFromDb.isEmpty()) {
+            xmlExtracts.flatMap { it.homeItems }.takeIf { it.isNotEmpty() }
         } else {
             null
         }
@@ -732,7 +743,8 @@ object ExternalLauncherBackupImporter {
         }
 
         val primaryJsonRoot = rawJsonRoots.maxByOrNull { it.length() }
-        val dockKeys = extractDockKeysFromBackup(entries, primaryJsonRoot, installedApps) ?: extraDockKeys
+        val dockKeys = extraDockKeys?.takeIf { it.isNotEmpty() }
+            ?: extractDockKeysFromBackup(entries, primaryJsonRoot, installedApps)
         val jsonHomeItems = ExternalBackupLayoutExtractor.extractFromJsonObjects(
             roots = rawJsonRoots,
             entries = entries,
@@ -794,14 +806,22 @@ object ExternalLauncherBackupImporter {
         installedApps: List<AppInfo>
     ): List<String>? {
         if (installedApps.isEmpty()) return null
-        val prefsObj = rawJsonRoot?.optJSONObject("preferences") ?: rawJsonRoot
-        val candidates = listOf(
-            "dockApps", "pref_dock_apps", "hotseatApps", "dock_apps",
-            "dock", "dockItems", "favorites", "shortcuts"
+        val jsonScopes = buildList {
+            rawJsonRoot?.let { add(it) }
+            rawJsonRoot?.optJSONObject("preferences")?.let { add(it) }
+            rawJsonRoot?.optJSONObject("desktop")?.let { add(it) }
+            rawJsonRoot?.optJSONObject("workspace")?.let { add(it) }
+            rawJsonRoot?.optJSONObject("layout")?.let { add(it) }
+            rawJsonRoot?.optJSONObject("home")?.let { add(it) }
+            rawJsonRoot?.optJSONObject("homeScreen")?.let { add(it) }
+        }
+        val dedicatedDockKeys = listOf(
+            "dockApps", "pref_dock_apps", "hotseatApps", "hotseat", "dock_apps",
+            "dock", "dockItems", "dock_items"
         )
-        for (key in candidates) {
-            val arr = prefsObj?.optJSONArray(key)
-            if (arr != null) {
+        for (key in dedicatedDockKeys) {
+            for (scope in jsonScopes) {
+                val arr = scope.optJSONArray(key) ?: continue
                 val matched = extractMatchedAppKeys(arr, installedApps)
                 if (!matched.isNullOrEmpty()) return matched
             }
@@ -812,7 +832,36 @@ object ExternalLauncherBackupImporter {
                 if (!matched.isNullOrEmpty()) return matched
             }
         }
-        return null
+        // Fallback: inspect favorites/items arrays strictly for container == -101 (dock/hotseat) entries
+        val mixedArrayKeys = listOf("favorites", "items", "shortcuts", "homeItems")
+        val dockPairs = mutableListOf<Pair<Int, String>>()
+        for (scope in jsonScopes) {
+            for (key in mixedArrayKeys) {
+                val arr = scope.optJSONArray(key) ?: continue
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val containerRaw = obj.opt("container")
+                    val isDockContainer = when (containerRaw) {
+                        is Number -> containerRaw.toInt() == -101
+                        is String -> containerRaw.trim().equals("-101") ||
+                            containerRaw.trim().equals("hotseat", ignoreCase = true) ||
+                            containerRaw.trim().equals("dock", ignoreCase = true)
+                        else -> false
+                    }
+                    if (!isDockContainer) continue
+                    val token = obj.optString("component")
+                        .ifBlank { obj.optString("componentKey") }
+                        .ifBlank { obj.optString("intent") }
+                        .ifBlank { obj.optString("uri") }
+                        .ifBlank { obj.optString("packageName") }
+                        .ifBlank { obj.optString("package") }
+                    val matched = matchAppFromIntentOrPackage(token, installedApps) ?: continue
+                    val order = obj.optInt("cellX", obj.optInt("screen", obj.optInt("rank", i)))
+                    dockPairs.add(order to matched.componentKey)
+                }
+            }
+        }
+        return dockPairs.sortedBy { it.first }.map { it.second }.distinct().takeIf { it.isNotEmpty() }
     }
 
     private fun extractMatchedAppKeys(

@@ -519,7 +519,12 @@ fun WidgetResizeOverlay(
         MaterialTheme.colorScheme.error
     }
 
-    Box(modifier = modifier.size(width = widthDp, height = heightDp)) {
+    BoxWithConstraints(modifier = modifier.size(width = widthDp, height = heightDp)) {
+        val isShortWidget = maxHeight < 115.dp
+        val isCompactWidget = maxWidth < 120.dp || maxHeight < 120.dp
+        val horizontalHandleSize = minOf(48.dp, (maxWidth * 0.24f).coerceAtLeast(24.dp))
+        val verticalHandleSize = minOf(48.dp, (maxHeight * 0.24f).coerceAtLeast(24.dp))
+        val handleEdgeInset = if (isCompactWidget) 4.dp else 6.dp
         // Padded Lawnchair-style resize frame matching the 6dp widget inset.
         // Dragging anywhere inside the frame body moves the widget directly.
         Box(
@@ -540,7 +545,7 @@ fun WidgetResizeOverlay(
                     if (onBodyDragStart != null && onBodyDragMove != null && onBodyDragEnd != null) {
                         mod.pointerInput(widgetId) {
                             awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = true)
+                                val down = awaitFirstDown(requireUnconsumed = false)
                                 val downPos = down.position
                                 val touchSlop = viewConfiguration.touchSlop
                                 var dragging = false
@@ -556,7 +561,7 @@ fun WidgetResizeOverlay(
                                         break
                                     }
                                     val dist = (change.position - downPos).getDistance()
-                                    if (!dragging && dist > touchSlop * 0.6f) {
+                                    if (!dragging && dist > touchSlop * 0.55f) {
                                         dragging = true
                                         change.consume()
                                         lastWinPos = frameCoords?.takeIf { it.isAttached }?.localToWindow(change.position) ?: change.position
@@ -581,14 +586,15 @@ fun WidgetResizeOverlay(
                 }
         )
 
-        // Compact span badge + Done pill placed neatly inside top-left / center so edges stay unobstructed
+        // Compact span badge + Done pill placed outside top edge on tiny widgets so body stays draggable
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
             shape = CircleShape,
             shadowElevation = 6.dp,
             tonalElevation = 4.dp,
             modifier = Modifier
-                .align(Alignment.Center)
+                .align(if (isShortWidget || isCompactWidget) Alignment.TopCenter else Alignment.Center)
+                .then(if (isShortWidget || isCompactWidget) Modifier.offset(y = (-24).dp) else Modifier)
                 .testTag("widget_resize_pill_$widgetId")
         ) {
             Row(
@@ -613,11 +619,12 @@ fun WidgetResizeOverlay(
             }
         }
 
-        // 4 Lawnchair-style edge handles positioned inside the padded cell border (48dp touch targets)
+        // 4 Lawnchair-style edge handles sized so they never cover the center drag body on 1x1/2x2 widgets
         ResizeEdgeHandle(
             edge = WidgetResizeEdge.TOP,
             widgetId = widgetId,
             color = borderColor,
+            handleSizeDp = verticalHandleSize,
             hapticsEnabled = hapticsEnabled,
             onEdgeActivated = onEdgeActivated,
             onDragStart = onEdgeDragStart,
@@ -626,12 +633,13 @@ fun WidgetResizeOverlay(
             onDragCancel = onEdgeDragCancel,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .offset(y = (-6).dp)
+                .offset(y = -handleEdgeInset)
         )
         ResizeEdgeHandle(
             edge = WidgetResizeEdge.BOTTOM,
             widgetId = widgetId,
             color = borderColor,
+            handleSizeDp = verticalHandleSize,
             hapticsEnabled = hapticsEnabled,
             onEdgeActivated = onEdgeActivated,
             onDragStart = onEdgeDragStart,
@@ -640,12 +648,13 @@ fun WidgetResizeOverlay(
             onDragCancel = onEdgeDragCancel,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .offset(y = 6.dp)
+                .offset(y = handleEdgeInset)
         )
         ResizeEdgeHandle(
             edge = WidgetResizeEdge.LEFT,
             widgetId = widgetId,
             color = borderColor,
+            handleSizeDp = horizontalHandleSize,
             hapticsEnabled = hapticsEnabled,
             onEdgeActivated = onEdgeActivated,
             onDragStart = onEdgeDragStart,
@@ -654,12 +663,13 @@ fun WidgetResizeOverlay(
             onDragCancel = onEdgeDragCancel,
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .offset(x = (-6).dp)
+                .offset(x = -handleEdgeInset)
         )
         ResizeEdgeHandle(
             edge = WidgetResizeEdge.RIGHT,
             widgetId = widgetId,
             color = borderColor,
+            handleSizeDp = horizontalHandleSize,
             hapticsEnabled = hapticsEnabled,
             onEdgeActivated = onEdgeActivated,
             onDragStart = onEdgeDragStart,
@@ -668,7 +678,7 @@ fun WidgetResizeOverlay(
             onDragCancel = onEdgeDragCancel,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .offset(x = 6.dp)
+                .offset(x = handleEdgeInset)
         )
     }
 }
@@ -678,6 +688,7 @@ private fun ResizeEdgeHandle(
     edge: WidgetResizeEdge,
     widgetId: String,
     color: Color,
+    handleSizeDp: Dp = 48.dp,
     hapticsEnabled: Boolean,
     onEdgeActivated: () -> Unit,
     onDragStart: (WidgetResizeEdge, Offset) -> Unit,
@@ -696,7 +707,7 @@ private fun ResizeEdgeHandle(
 
     Box(
         modifier = modifier
-            .size(48.dp)
+            .size(handleSizeDp)
             .onGloballyPositioned { handleCoords = it }
             .pointerInput(widgetId, edge) {
                 awaitEachGesture {
@@ -1182,33 +1193,10 @@ private fun FixelWeatherWidget(
     } else {
         "--°"
     }
-    val todayForecast = weatherState.dailyForecasts.firstOrNull()
-    val highText = todayForecast?.let {
-        formatTemperature(it.tempMaxF, temperatureUnit).removeSuffix("C").removeSuffix("F")
-    } ?: "--°"
-    val lowText = todayForecast?.let {
-        formatTemperature(it.tempMinF, temperatureUnit).removeSuffix("C").removeSuffix("F")
-    } ?: "--°"
-    val precipText = weatherState.precipitationChancePercent?.let { "$it%" } ?: "--%"
-    val windText = weatherState.windSpeedKmh?.let { "$it km/h" } ?: "-- km/h"
-    val humidityText = weatherState.humidityPercent?.let { "$it%" } ?: "--%"
     val conditionText = weatherState.conditionLabel.ifBlank {
         if (weatherState.isLoading) "Updating..." else "Clear"
     }
     val locationText = weatherState.locationName.ifBlank { "Local Weather" }
-
-    val hourlyItems = remember(weatherState.hourlyForecasts, weatherState.currentTempF, weatherState.currentWeatherCode) {
-        if (weatherState.hourlyForecasts.isNotEmpty()) {
-            weatherState.hourlyForecasts.take(4)
-        } else {
-            listOf(
-                com.example.model.HourlyWeatherSlot("Now", weatherState.currentWeatherCode, activeTempF),
-                com.example.model.HourlyWeatherSlot("+3h", weatherState.currentWeatherCode, activeTempF),
-                com.example.model.HourlyWeatherSlot("+6h", weatherState.currentWeatherCode, activeTempF),
-                com.example.model.HourlyWeatherSlot("+9h", weatherState.currentWeatherCode, activeTempF)
-            )
-        }
-    }
 
     FixelWidgetBackdropBox(
         backgroundOpacity = backgroundOpacity,
@@ -1216,54 +1204,51 @@ private fun FixelWeatherWidget(
         modifier = modifier
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val compact = maxHeight < 175.dp || maxWidth < 230.dp
-            val outerPad = if (compact) 10.dp else 14.dp
-            val emblemSize = if (compact) 54.dp else 74.dp
-            val heroTempSize = if (compact) 30.sp else 40.sp
+            val containerHeight = maxHeight
+            val isWideCompact = containerHeight < 126.dp && maxWidth >= 180.dp
+            val isTinySquare = maxWidth < 180.dp && containerHeight < 126.dp
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(outerPad),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
+            if (isWideCompact) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     FixelWeatherEmblemCanvas(
                         weatherCode = weatherState.currentWeatherCode,
                         primaryAccent = primaryAccent,
                         secondaryAccent = secondaryAccent,
-                        modifier = Modifier.size(emblemSize)
+                        modifier = Modifier.size(minOf(48.dp, containerHeight - 16.dp).coerceAtLeast(32.dp))
                     )
-
+                    Text(
+                        text = tempDisplay,
+                        style = TextStyle(
+                            color = FixelTextWhite,
+                            fontSize = 32.sp,
+                            lineHeight = 34.sp,
+                            fontWeight = FontWeight.Bold,
+                            shadow = WidgetTextShadow
+                        ),
+                        maxLines = 1
+                    )
                     Column(
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.Center
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.End
                     ) {
-                        Text(
-                            text = tempDisplay,
-                            style = TextStyle(
-                                color = FixelTextWhite,
-                                fontSize = heroTempSize,
-                                lineHeight = heroTempSize,
-                                fontWeight = FontWeight.Bold,
-                                shadow = WidgetTextShadow
-                            ),
-                            maxLines = 1
-                        )
                         Text(
                             text = conditionText,
                             style = TextStyle(
                                 color = FixelTextWhite,
-                                fontSize = if (compact) 12.sp else 14.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 shadow = WidgetTextShadow
                             ),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Row(
@@ -1274,13 +1259,14 @@ private fun FixelWeatherWidget(
                                 imageVector = Icons.Rounded.LocationOn,
                                 contentDescription = null,
                                 tint = secondaryAccent,
-                                modifier = Modifier.size(if (compact) 11.dp else 13.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = locationText,
                                 style = TextStyle(
                                     color = FixelTextMuted,
-                                    fontSize = if (compact) 10.sp else 11.5.sp,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
                                     shadow = WidgetTextShadow
                                 ),
                                 maxLines = 1,
@@ -1289,66 +1275,124 @@ private fun FixelWeatherWidget(
                         }
                     }
                 }
-
-                Column(verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)) {
+            } else if (isTinySquare) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FixelWeatherEmblemCanvas(
+                            weatherCode = weatherState.currentWeatherCode,
+                            primaryAccent = primaryAccent,
+                            secondaryAccent = secondaryAccent,
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            text = tempDisplay,
+                            style = TextStyle(
+                                color = FixelTextWhite,
+                                fontSize = 24.sp,
+                                lineHeight = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                shadow = WidgetTextShadow
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "H: $highText   L: $lowText",
+                        text = conditionText,
                         style = TextStyle(
                             color = FixelTextWhite,
-                            fontSize = if (compact) 10.5.sp else 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
                             shadow = WidgetTextShadow
                         ),
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Precipitation: $precipText • Wind: $windText • Humidity: $humidityText",
+                        text = locationText,
                         style = TextStyle(
                             color = FixelTextMuted,
-                            fontSize = if (compact) 9.5.sp else 10.5.sp,
+                            fontSize = 11.sp,
                             shadow = WidgetTextShadow
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-
-                HorizontalDivider(color = FixelCardDivider, thickness = 1.dp)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    hourlyItems.forEach { slot ->
-                        val slotTemp = if (weatherState.currentTempF != null || weatherState.hourlyForecasts.isNotEmpty()) {
-                            formatTemperature(slot.tempF, temperatureUnit).removeSuffix("C").removeSuffix("F")
-                        } else {
-                            "--°"
-                        }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            FixelWeatherEmblemCanvas(
-                                weatherCode = slot.weatherCode,
-                                primaryAccent = primaryAccent,
-                                secondaryAccent = secondaryAccent,
-                                modifier = Modifier.size(if (compact) 18.dp else 22.dp)
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = "${slot.label}: $slotTemp",
-                                style = TextStyle(
-                                    color = FixelTextMuted,
-                                    fontSize = if (compact) 9.sp else 10.sp,
-                                    shadow = WidgetTextShadow
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        FixelWeatherEmblemCanvas(
+                            weatherCode = weatherState.currentWeatherCode,
+                            primaryAccent = primaryAccent,
+                            secondaryAccent = secondaryAccent,
+                            modifier = Modifier.size(58.dp)
+                        )
+                        Text(
+                            text = tempDisplay,
+                            style = TextStyle(
+                                color = FixelTextWhite,
+                                fontSize = 44.sp,
+                                lineHeight = 46.sp,
+                                fontWeight = FontWeight.Bold,
+                                shadow = WidgetTextShadow
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = conditionText,
+                        style = TextStyle(
+                            color = FixelTextWhite,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            shadow = WidgetTextShadow
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocationOn,
+                            contentDescription = null,
+                            tint = secondaryAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = locationText,
+                            style = TextStyle(
+                                color = FixelTextMuted,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                shadow = WidgetTextShadow
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

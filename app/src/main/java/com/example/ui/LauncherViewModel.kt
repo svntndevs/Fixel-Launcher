@@ -161,6 +161,7 @@ data class LauncherUiState(
     val replacingWidgetId: String? = null,
     val editingClockWidgetId: String? = null,
     val returnToMainHomeSignal: Long = 0L,
+    val scrollToHomePageRequest: Pair<Long, Int>? = null,
     val showScreenOffPermissionPrompt: Boolean = false,
     val pendingGooglePhotoConsentIntent: Intent? = null,
     val isTimerRinging: Boolean = false,
@@ -206,6 +207,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val editingClockWidgetIdFlow = MutableStateFlow<String?>(null)
     private val systemStateTickFlow = MutableStateFlow(0L)
     private val returnToMainHomeSignalFlow = MutableStateFlow(0L)
+    private val scrollToHomePageRequestFlow = MutableStateFlow<Pair<Long, Int>?>(null)
+    private var scrollToHomePageSeq = 0L
     private val screenOffPermissionPromptFlow = MutableStateFlow(false)
     private val pendingGooglePhotoConsentIntentFlow = MutableStateFlow<Intent?>(null)
     private val isTimerRingingFlow = MutableStateFlow(false)
@@ -228,10 +231,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val fixelSettingsMutex = Mutex()
 
     private suspend fun commitHomeItemsOptimistically(items: List<HomeItem>) {
+        val normalized = normalizeSingleAndEmptyFolders(items)
         val gen = ++optimisticHomeGeneration
-        optimisticHomeItemsFlow.value = items
+        optimisticHomeItemsFlow.value = normalized
         try {
-            prefsRepository.saveHomeItems(items)
+            prefsRepository.saveHomeItems(normalized)
         } finally {
             if (optimisticHomeGeneration == gen) {
                 optimisticHomeItemsFlow.value = null
@@ -255,12 +259,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         dockKeys: List<String>,
         items: List<HomeItem>
     ) {
+        val normalized = normalizeSingleAndEmptyFolders(items)
         val homeGen = ++optimisticHomeGeneration
         val dockGen = ++optimisticDockGeneration
         optimisticDockKeysFlow.value = dockKeys
-        optimisticHomeItemsFlow.value = items
+        optimisticHomeItemsFlow.value = normalized
         try {
-            prefsRepository.saveDockAndHomeItems(dockKeys, items)
+            prefsRepository.saveDockAndHomeItems(dockKeys, normalized)
         } finally {
             if (optimisticDockGeneration == dockGen) {
                 optimisticDockKeysFlow.value = null
@@ -298,6 +303,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val homeMenu: Boolean,
         val systemStateTick: Long,
         val returnToMainHomeSignal: Long,
+        val scrollToHomePageRequest: Pair<Long, Int>?,
         val showScreenOffPermissionPrompt: Boolean,
         val pendingGooglePhotoConsentIntent: Intent?,
         val isTimerRinging: Boolean,
@@ -308,6 +314,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private data class SignalState(
         val tick: Long,
         val returnSignal: Long,
+        val scrollToPageRequest: Pair<Long, Int>?,
         val screenOffPrompt: Boolean,
         val photoConsentIntent: Intent?,
         val isTimerRinging: Boolean,
@@ -345,8 +352,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             listOf(query, drawerOpen, modal, folderSelection, homeMenu)
         },
         combine(
-            systemStateTickFlow,
-            returnToMainHomeSignalFlow,
+            combine(systemStateTickFlow, returnToMainHomeSignalFlow) { tick, ret -> tick to ret },
+            scrollToHomePageRequestFlow,
             screenOffPermissionPromptFlow,
             pendingGooglePhotoConsentIntentFlow,
             combine(
@@ -360,10 +367,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             ) { ringing, autoSleepDim, minimizedSettings ->
                 Triple(ringing, autoSleepDim, minimizedSettings)
             }
-        ) { tick, returnSignal, screenOffPrompt, photoConsentIntent, tail ->
+        ) { tickAndRet, scrollReq, screenOffPrompt, photoConsentIntent, tail ->
             SignalState(
-                tick = tick,
-                returnSignal = returnSignal,
+                tick = tickAndRet.first,
+                returnSignal = tickAndRet.second,
+                scrollToPageRequest = scrollReq,
                 screenOffPrompt = screenOffPrompt,
                 photoConsentIntent = photoConsentIntent,
                 isTimerRinging = tail.first,
@@ -381,6 +389,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             homeMenu = base[4] as Boolean,
             systemStateTick = signals.tick,
             returnToMainHomeSignal = signals.returnSignal,
+            scrollToHomePageRequest = signals.scrollToPageRequest,
             showScreenOffPermissionPrompt = signals.screenOffPrompt,
             pendingGooglePhotoConsentIntent = signals.photoConsentIntent,
             isTimerRinging = signals.isTimerRinging,
@@ -525,17 +534,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             .take(stored.fixelSettings.gridColumns)
 
         val dockApps = stored.dockComponentKeys.mapNotNull { appMap[it] }
-        val validHomeItems = stored.homeItems.mapNotNull { item ->
-            when (item) {
-                is HomeAppItem -> if (appMap.containsKey(item.componentKey)) item else null
-                is HomeFolderItem -> {
-                    val remaining = item.appComponentKeys.filter { appMap.containsKey(it) }
-                    if (remaining.isNotEmpty()) item.copy(appComponentKeys = remaining) else null
+        val validHomeItems = normalizeSingleAndEmptyFolders(
+            stored.homeItems.mapNotNull { item ->
+                when (item) {
+                    is HomeAppItem -> if (appMap.containsKey(item.componentKey)) item else null
+                    is HomeFolderItem -> {
+                        val remaining = item.appComponentKeys.filter { appMap.containsKey(it) }
+                        if (remaining.isNotEmpty()) item.copy(appComponentKeys = remaining) else null
+                    }
+                    is HomeWidgetItem -> item
+                    is HomeExternalWidgetItem -> item
                 }
-                is HomeWidgetItem -> item
-                is HomeExternalWidgetItem -> item
             }
-        }
+        )
         val maxPage = (validHomeItems.maxOfOrNull { it.page } ?: 0).coerceAtLeast(1)
         val wallpaper = LauncherPreferencesRepository.WALLPAPER_PRESETS
             .find { it.id == stored.settings.selectedWallpaperId }
@@ -596,6 +607,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             replacingWidgetId = overlay.replacingWidgetId,
             editingClockWidgetId = overlay.editingClockWidgetId,
             returnToMainHomeSignal = interaction.returnToMainHomeSignal,
+            scrollToHomePageRequest = interaction.scrollToHomePageRequest,
             showScreenOffPermissionPrompt = interaction.showScreenOffPermissionPrompt,
             pendingGooglePhotoConsentIntent = interaction.pendingGooglePhotoConsentIntent,
             isTimerRinging = interaction.isTimerRinging,
@@ -649,6 +661,26 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             appRepository.observePackageChanges().collect {
                 refreshApps()
             }
+        }
+        viewModelScope.launch {
+            var initialized = false
+            prefsRepository.workspaceFlow
+                .map { stored ->
+                    listOf(
+                        stored.fixelSettings.activeIconPackId,
+                        stored.fixelSettings.iconShape,
+                        stored.fixelSettings.monochromeThemedIcons,
+                        stored.fixelSettings.perAppIconPackOverrides
+                    )
+                }
+                .distinctUntilChanged()
+                .collect {
+                    if (initialized) {
+                        appIconCache.clearPackCache()
+                    } else {
+                        initialized = true
+                    }
+                }
         }
         viewModelScope.launch {
             prefsRepository.workspaceFlow
@@ -1943,6 +1975,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             fixelSettingsMutex.withLock {
                 var discoveredTurnedOn = false
                 var gridChanged = false
+                var iconAppearanceChanged = false
                 var oldColsForReflow = GridSize.GRID_6X6.columns
                 var newGridSize = GridSize.GRID_6X6
                 prefsRepository.updateFixelSettings { current ->
@@ -1953,10 +1986,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         oldColsForReflow = current.gridColumns
                         newGridSize = clampedGrid
                     }
+                    if (candidate.activeIconPackId != current.activeIconPackId ||
+                        candidate.iconShape != current.iconShape ||
+                        candidate.monochromeThemedIcons != current.monochromeThemedIcons ||
+                        candidate.perAppIconPackOverrides != current.perAppIconPackOverrides
+                    ) {
+                        iconAppearanceChanged = true
+                    }
                     if (!current.discoverEnabled && candidate.discoverEnabled) {
                         discoveredTurnedOn = true
                     }
                     candidate.copy(gridColumns = clampedGrid.columns, gridRows = clampedGrid.rows)
+                }
+                if (iconAppearanceChanged) {
+                    appIconCache.clearPackCache()
                 }
                 if (gridChanged) {
                     val currentItems = uiState.value.homeItems
@@ -2111,7 +2154,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 }
                 val restoredDock = restored.restoredDockKeys
                 if (!restoredDock.isNullOrEmpty()) {
-                    commitDockKeysOptimistically(restoredDock.take(next.dockIconCount.coerceIn(3, 6)))
+                    commitDockKeysOptimistically(restoredDock.take(next.dockIconCount.coerceIn(3, 7)))
+                }
+                if (next.activeIconPackId != prev.activeIconPackId ||
+                    next.iconShape != prev.iconShape ||
+                    next.monochromeThemedIcons != prev.monochromeThemedIcons ||
+                    !restored.restoredHomeItems.isNullOrEmpty() ||
+                    !restoredDock.isNullOrEmpty()
+                ) {
+                    appIconCache.clearPackCache()
                 }
                 showToast(restored.summary)
             }
@@ -2136,18 +2187,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun selectIconPack(iconPackId: String) {
         viewModelScope.launch {
+            appIconCache.clearPackCache()
             prefsRepository.updateSettings { it.copy(selectedIconPackId = iconPackId) }
         }
     }
 
     fun selectIconShape(shape: IconShapeOption) {
         viewModelScope.launch {
+            appIconCache.clearPackCache()
             prefsRepository.updateSettings { it.copy(iconShape = shape) }
         }
     }
 
     fun setThemedIconsEnabled(enabled: Boolean) {
         viewModelScope.launch {
+            appIconCache.clearPackCache()
             prefsRepository.updateSettings { it.copy(themedIconsEnabled = enabled) }
         }
     }
@@ -3001,7 +3055,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 cell = targetCell,
                 cols = cols
             )
-            if (originalTarget is HomeAppItem || originalTarget is HomeFolderItem) {
+            if (cellOverrides.isEmpty() && (originalTarget is HomeAppItem || originalTarget is HomeFolderItem)) {
                 val directItems = state.homeItems.toMutableList()
                 when (originalTarget) {
                     is HomeAppItem -> {
@@ -3030,11 +3084,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
+            val effectiveOverrides = cellOverrides.ifEmpty {
+                com.example.ui.screens.computeWidgetAwareReflowOverrides(
+                    pageItems = state.homeItems.filter { it.page == targetPage },
+                    cols = cols,
+                    rows = rows,
+                    targetCell = targetCell,
+                    targetSpanCols = 1,
+                    targetSpanRows = 1,
+                    draggedItemId = null,
+                    draggedOrigCellOnSamePage = null
+                ) ?: emptyMap()
+            }
             val items = applyValidatedCellOverrides(
                 items = state.homeItems,
                 targetPage = targetPage,
                 targetCell = targetCell,
-                cellOverrides = cellOverrides,
+                cellOverrides = effectiveOverrides,
                 cols = cols,
                 rows = rows
             )?.toMutableList() ?: run {
@@ -3214,16 +3280,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val occupied = occupiedCellsOnPage(items, page, cols)
                 val free = (0 until maxCells).firstOrNull { it !in occupied } ?: 0
                 items.add(
-                    HomeFolderItem(
+                    HomeAppItem(
                         id = UUID.randomUUID().toString(),
-                        title = "Apps",
-                        appComponentKeys = listOf(app.componentKey),
+                        componentKey = app.componentKey,
                         page = page,
                         cellIndex = free
                     )
                 )
                 commitHomeItemsOptimistically(items)
-                showToast("Created folder with ${app.label}")
+                showToast("Added ${app.label} to Home")
             }
             dismissContextMenu()
         }
@@ -3249,21 +3314,202 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return false
         }
         viewModelScope.launch {
-            val items = uiState.value.homeItems.mapNotNull { item ->
-                if (item is HomeFolderItem && item.id == folderId) {
-                    val remaining = item.appComponentKeys.filterNot { it == componentKey }
-                    if (remaining.isEmpty()) null else item.copy(appComponentKeys = remaining)
-                } else {
-                    item
+            val items = normalizeSingleAndEmptyFolders(
+                uiState.value.homeItems.mapNotNull { item ->
+                    if (item is HomeFolderItem && item.id == folderId) {
+                        val remaining = item.appComponentKeys.filterNot { it == componentKey }
+                        if (remaining.isEmpty()) null else item.copy(appComponentKeys = remaining)
+                    } else {
+                        item
+                    }
                 }
-            }
+            )
             commitHomeItemsOptimistically(items)
-            if (items.none { it.id == folderId }) {
+            if (items.none { it is HomeFolderItem && it.id == folderId }) {
                 openFolderSelectionFlow.value = null to null
             }
             dismissContextMenu()
         }
         return true
+    }
+
+    fun moveAppFromFolderToHomeCell(
+        folderId: String,
+        app: AppInfo,
+        targetPage: Int,
+        targetCell: Int,
+        cellOverrides: Map<String, Int> = emptyMap()
+    ) {
+        if (isHomeLocked()) {
+            showToast("Home layout is locked in Fixel Settings")
+            return
+        }
+        viewModelScope.launch {
+            val state = uiState.value
+            val cols = state.fixelSettings.gridColumns.coerceAtLeast(1)
+            val rows = state.fixelSettings.gridRows.coerceAtLeast(1)
+            val totalCells = cols * rows
+            if (targetPage < 0 || targetCell !in 0 until totalCells) {
+                return@launch
+            }
+            val sourceFolder = state.homeItems.filterIsInstance<HomeFolderItem>().find { it.id == folderId }
+                ?: return@launch
+            // Dropping right back on the center of its own folder keeps it inside with the same folder title.
+            if (cellOverrides.isEmpty() &&
+                targetPage == sourceFolder.page &&
+                targetCell == sourceFolder.cellIndex
+            ) {
+                return@launch
+            }
+
+            val effectiveOverrides = if (cellOverrides.isEmpty()) {
+                val targetOccupant = findItemOccupyingCell(
+                    items = state.homeItems,
+                    page = targetPage,
+                    cell = targetCell,
+                    cols = cols
+                )
+                if (targetOccupant is HomeWidgetItem || targetOccupant is HomeExternalWidgetItem) {
+                    com.example.ui.screens.computeWidgetAwareReflowOverrides(
+                        pageItems = state.homeItems.filter { it.page == targetPage },
+                        cols = cols,
+                        rows = rows,
+                        targetCell = targetCell,
+                        targetSpanCols = 1,
+                        targetSpanRows = 1,
+                        draggedItemId = null,
+                        draggedOrigCellOnSamePage = null
+                    ) ?: emptyMap()
+                } else {
+                    emptyMap()
+                }
+            } else {
+                cellOverrides
+            }
+
+            val shiftedItems = applyValidatedCellOverrides(
+                items = state.homeItems,
+                targetPage = targetPage,
+                targetCell = targetCell,
+                cellOverrides = effectiveOverrides,
+                cols = cols,
+                rows = rows
+            )?.toMutableList() ?: run {
+                showToast("Not enough free space at that spot")
+                return@launch
+            }
+
+            val occupyingTarget = findItemOccupyingCell(
+                items = shiftedItems,
+                page = targetPage,
+                cell = targetCell,
+                cols = cols
+            )
+            if (occupyingTarget is HomeWidgetItem || occupyingTarget is HomeExternalWidgetItem) {
+                showToast("Space is occupied by a widget")
+                return@launch
+            }
+
+            // Remove from source folder first (dissolving to a single HomeAppItem if 1 app remains).
+            val updatedList = shiftedItems.mapNotNull { item ->
+                if (item is HomeFolderItem && item.id == folderId) {
+                    val remaining = item.appComponentKeys.filterNot { it == app.componentKey }
+                    when (remaining.size) {
+                        0 -> null
+                        1 -> HomeAppItem(
+                            id = item.id,
+                            componentKey = remaining.first(),
+                            page = item.page,
+                            cellIndex = item.cellIndex
+                        )
+                        else -> item.copy(appComponentKeys = remaining)
+                    }
+                } else {
+                    item
+                }
+            }.toMutableList()
+
+            val targetAfterRemoval = findItemOccupyingCell(
+                items = updatedList,
+                page = targetPage,
+                cell = targetCell,
+                cols = cols
+            )
+            when (targetAfterRemoval) {
+                is HomeAppItem -> {
+                    updatedList.removeAll { it.id == targetAfterRemoval.id }
+                    updatedList.add(
+                        HomeFolderItem(
+                            id = UUID.randomUUID().toString(),
+                            title = state.fixelSettings.folderCustomTitle.ifBlank { "Folder" },
+                            appComponentKeys = listOf(targetAfterRemoval.componentKey, app.componentKey).distinct(),
+                            page = targetPage,
+                            cellIndex = targetCell
+                        )
+                    )
+                }
+                is HomeFolderItem -> {
+                    val idx = updatedList.indexOfFirst { it.id == targetAfterRemoval.id }
+                    if (idx >= 0 && app.componentKey !in targetAfterRemoval.appComponentKeys) {
+                        updatedList[idx] = targetAfterRemoval.copy(
+                            appComponentKeys = targetAfterRemoval.appComponentKeys + app.componentKey
+                        )
+                    }
+                }
+                null -> {
+                    updatedList.add(
+                        HomeAppItem(
+                            id = UUID.randomUUID().toString(),
+                            componentKey = app.componentKey,
+                            page = targetPage,
+                            cellIndex = targetCell
+                        )
+                    )
+                }
+                else -> return@launch
+            }
+            commitHomeItemsOptimistically(updatedList)
+            openFolderSelectionFlow.value = null to null
+            dismissContextMenu()
+        }
+    }
+
+    fun moveAppFromFolderToDockAt(
+        folderId: String,
+        app: AppInfo,
+        dockSlot: Int
+    ) {
+        if (isHomeLocked()) {
+            showToast("Home layout is locked in Fixel Settings")
+            return
+        }
+        viewModelScope.launch {
+            val state = uiState.value
+            val maxDock = state.fixelSettings.dockIconCount.coerceIn(3, 6)
+            val currentDock = state.dockApps.map { it.componentKey }.toMutableList()
+            val existingIdx = currentDock.indexOf(app.componentKey)
+            if (existingIdx >= 0) {
+                currentDock.removeAt(existingIdx)
+                currentDock.add(dockSlot.coerceIn(0, currentDock.size), app.componentKey)
+            } else if (currentDock.size < maxDock) {
+                currentDock.add(dockSlot.coerceIn(0, currentDock.size), app.componentKey)
+            } else {
+                currentDock[dockSlot.coerceIn(0, currentDock.lastIndex)] = app.componentKey
+            }
+            val updatedItems = normalizeSingleAndEmptyFolders(
+                state.homeItems.mapNotNull { item ->
+                    if (item is HomeFolderItem && item.id == folderId) {
+                        val remaining = item.appComponentKeys.filterNot { it == app.componentKey }
+                        if (remaining.isEmpty()) null else item.copy(appComponentKeys = remaining)
+                    } else {
+                        item
+                    }
+                }
+            )
+            commitDockAndHomeItemsOptimistically(currentDock, updatedItems)
+            openFolderSelectionFlow.value = null to null
+            dismissContextMenu()
+        }
     }
 
     fun reorderFolderApps(folderId: String, componentKey: String, targetIndex: Int) {
@@ -3336,28 +3582,36 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val targetRow = (targetCell / cols).coerceIn(0, rows - spanRows)
                 val targetCol = (targetCell % cols).coerceIn(0, cols - spanCols)
                 val adjustedCell = targetRow * cols + targetCol
-                if (rawMoving.page == targetPage && rawMoving.cellIndex == adjustedCell) {
+                if (rawMoving.page == targetPage && rawMoving.cellIndex == adjustedCell && cellOverrides.isEmpty()) {
                     return@launch
                 }
-                val otherOccupied = occupiedCellsOnPage(
-                    items = state.homeItems.filterNot { it.id == itemId },
-                    page = targetPage,
-                    cols = cols
-                )
-                val canPlace = com.example.ui.screens.WorkspaceDropEvaluator.canPlaceSpanAt(
-                    topRow = targetRow,
-                    leftCol = targetCol,
-                    spanCols = spanCols,
-                    spanRows = spanRows,
+                val effectiveOverrides = cellOverrides.ifEmpty {
+                    com.example.ui.screens.computeWidgetAwareReflowOverrides(
+                        pageItems = state.homeItems.filter { it.page == targetPage },
+                        cols = cols,
+                        rows = rows,
+                        targetCell = adjustedCell,
+                        targetSpanCols = spanCols,
+                        targetSpanRows = spanRows,
+                        draggedItemId = itemId,
+                        draggedOrigCellOnSamePage = if (rawMoving.page == targetPage) rawMoving.cellIndex else null
+                    ) ?: emptyMap()
+                }
+                val reflowedItems = applyValidatedCellOverrides(
+                    items = state.homeItems,
+                    targetPage = targetPage,
+                    targetCell = adjustedCell,
+                    cellOverrides = effectiveOverrides,
                     cols = cols,
                     rows = rows,
-                    occupied = otherOccupied
-                )
-                if (!canPlace) {
+                    excludedMovingItemId = itemId,
+                    targetSpanCols = spanCols,
+                    targetSpanRows = spanRows
+                ) ?: run {
                     showToast("Not enough free space at that spot")
                     return@launch
                 }
-                val updatedItems = state.homeItems.map { item ->
+                val updatedItems = reflowedItems.map { item ->
                     if (item.id == itemId) {
                         when (item) {
                             is HomeWidgetItem -> item.copy(page = targetPage, cellIndex = adjustedCell)
@@ -3382,7 +3636,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 cell = targetCell,
                 cols = cols
             )
-            if (rawMoving is HomeAppItem && (originalTarget is HomeAppItem || originalTarget is HomeFolderItem)) {
+            if (cellOverrides.isEmpty() &&
+                rawMoving is HomeAppItem &&
+                (originalTarget is HomeAppItem || originalTarget is HomeFolderItem)
+            ) {
                 val directItems = state.homeItems.toMutableList()
                 when (originalTarget) {
                     is HomeAppItem -> {
@@ -3412,11 +3669,28 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
+            val effectiveOverrides = if (cellOverrides.isEmpty() &&
+                (originalTarget is HomeWidgetItem || originalTarget is HomeExternalWidgetItem)
+            ) {
+                com.example.ui.screens.computeWidgetAwareReflowOverrides(
+                    pageItems = state.homeItems.filter { it.page == targetPage },
+                    cols = cols,
+                    rows = rows,
+                    targetCell = targetCell,
+                    targetSpanCols = 1,
+                    targetSpanRows = 1,
+                    draggedItemId = itemId,
+                    draggedOrigCellOnSamePage = if (rawMoving.page == targetPage) rawMoving.cellIndex else null
+                ) ?: emptyMap()
+            } else {
+                cellOverrides
+            }
+
             val items = applyValidatedCellOverrides(
                 items = state.homeItems,
                 targetPage = targetPage,
                 targetCell = targetCell,
-                cellOverrides = cellOverrides,
+                cellOverrides = effectiveOverrides,
                 cols = cols,
                 rows = rows,
                 excludedMovingItemId = itemId
@@ -3515,7 +3789,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 cell = targetCell,
                 cols = cols
             )
-            if (originalTarget is HomeAppItem || originalTarget is HomeFolderItem) {
+            if (cellOverrides.isEmpty() && (originalTarget is HomeAppItem || originalTarget is HomeFolderItem)) {
                 val directItems = state.homeItems.toMutableList()
                 when (originalTarget) {
                     is HomeAppItem -> {
@@ -3546,11 +3820,36 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
+            val effectiveOverrides = if (cellOverrides.isEmpty()) {
+                val targetOccupant = findItemOccupyingCell(
+                    items = state.homeItems,
+                    page = targetPage,
+                    cell = targetCell,
+                    cols = cols
+                )
+                if (targetOccupant is HomeWidgetItem || targetOccupant is HomeExternalWidgetItem) {
+                    com.example.ui.screens.computeWidgetAwareReflowOverrides(
+                        pageItems = state.homeItems.filter { it.page == targetPage },
+                        cols = cols,
+                        rows = rows,
+                        targetCell = targetCell,
+                        targetSpanCols = 1,
+                        targetSpanRows = 1,
+                        draggedItemId = null,
+                        draggedOrigCellOnSamePage = null
+                    ) ?: emptyMap()
+                } else {
+                    emptyMap()
+                }
+            } else {
+                cellOverrides
+            }
+
             val items = applyValidatedCellOverrides(
                 items = state.homeItems,
                 targetPage = targetPage,
                 targetCell = targetCell,
-                cellOverrides = cellOverrides,
+                cellOverrides = effectiveOverrides,
                 cols = cols,
                 rows = rows
             )?.toMutableList() ?: run {
@@ -3615,48 +3914,84 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         cellOverrides: Map<String, Int>,
         cols: Int,
         rows: Int,
-        excludedMovingItemId: String? = null
+        excludedMovingItemId: String? = null,
+        targetSpanCols: Int = 1,
+        targetSpanRows: Int = 1
     ): List<HomeItem>? {
-        if (cellOverrides.isEmpty()) return items
         val totalCells = cols * rows
-        val pageOthers = items.filter { it.page == targetPage && it.id != excludedMovingItemId }
-        val widgetOccupied = occupiedCellsOnPage(
-            items = pageOthers.filter { it is HomeWidgetItem || it is HomeExternalWidgetItem },
-            page = targetPage,
-            cols = cols
-        )
-        if (targetCell in widgetOccupied) return null
+        if (targetCell !in 0 until totalCells) return null
+        val tRow = targetCell / cols
+        val tCol = targetCell % cols
+        val tSpanC = targetSpanCols.coerceAtLeast(1)
+        val tSpanR = targetSpanRows.coerceAtLeast(1)
+        if (tRow + tSpanR > rows || tCol + tSpanC > cols) return null
+        if (cellOverrides.isEmpty() && tSpanC == 1 && tSpanR == 1) {
+            return items
+        }
 
-        val claimedCells = mutableSetOf(targetCell)
-        val mapped = items.map { item ->
-            val overrideCell = if (item.page == targetPage && item.id != excludedMovingItemId) {
-                cellOverrides[item.id]
-            } else {
-                null
-            }
-            if (overrideCell == null) {
-                item
-            } else {
-                if (overrideCell !in 0 until totalCells) return null
-                if (overrideCell in widgetOccupied) return null
-                when (item) {
-                    is HomeAppItem -> {
-                        if (!claimedCells.add(overrideCell)) return null
-                        item.copy(cellIndex = overrideCell)
+        val mapped = if (cellOverrides.isEmpty()) {
+            items
+        } else {
+            items.map { item ->
+                val overrideCell = if (item.page == targetPage && item.id != excludedMovingItemId) {
+                    cellOverrides[item.id]
+                } else {
+                    null
+                }
+                if (overrideCell == null) {
+                    item
+                } else {
+                    if (overrideCell !in 0 until totalCells) return null
+                    when (item) {
+                        is HomeAppItem -> item.copy(cellIndex = overrideCell)
+                        is HomeFolderItem -> item.copy(cellIndex = overrideCell)
+                        is HomeWidgetItem -> {
+                            val r = overrideCell / cols
+                            val c = overrideCell % cols
+                            if (r + item.spanRows.coerceAtLeast(1) > rows ||
+                                c + item.spanCols.coerceAtLeast(1) > cols
+                            ) {
+                                return null
+                            }
+                            item.copy(cellIndex = overrideCell)
+                        }
+                        is HomeExternalWidgetItem -> {
+                            val r = overrideCell / cols
+                            val c = overrideCell % cols
+                            if (r + item.spanRows.coerceAtLeast(1) > rows ||
+                                c + item.spanCols.coerceAtLeast(1) > cols
+                            ) {
+                                return null
+                            }
+                            item.copy(cellIndex = overrideCell)
+                        }
                     }
-                    is HomeFolderItem -> {
-                        if (!claimedCells.add(overrideCell)) return null
-                        item.copy(cellIndex = overrideCell)
-                    }
-                    else -> return null
                 }
             }
         }
-        // Verify un-overridden single-cell items on targetPage didn't collide with claimed cells
+
+        // Verify zero overlap across the target footprint and EVERY item on targetPage
+        val claimedCells = mutableSetOf<Int>()
+        for (dr in 0 until tSpanR) {
+            for (dc in 0 until tSpanC) {
+                claimedCells.add((tRow + dr) * cols + (tCol + dc))
+            }
+        }
         mapped.filter { it.page == targetPage && it.id != excludedMovingItemId }
             .forEach { item ->
-                if ((item is HomeAppItem || item is HomeFolderItem) && !cellOverrides.containsKey(item.id)) {
-                    if (!claimedCells.add(item.cellIndex)) return null
+                val r = item.cellIndex / cols
+                val c = item.cellIndex % cols
+                val (sc, sr) = when (item) {
+                    is HomeWidgetItem -> item.spanCols.coerceAtLeast(1) to item.spanRows.coerceAtLeast(1)
+                    is HomeExternalWidgetItem -> item.spanCols.coerceAtLeast(1) to item.spanRows.coerceAtLeast(1)
+                    else -> 1 to 1
+                }
+                if (r < 0 || c < 0 || r + sr > rows || c + sc > cols) return null
+                for (dr in 0 until sr) {
+                    for (dc in 0 until sc) {
+                        val cell = (r + dr) * cols + (c + dc)
+                        if (!claimedCells.add(cell)) return null
+                    }
                 }
             }
         return mapped
@@ -3834,6 +4169,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 )
             )
             commitHomeItemsOptimistically(items)
+            scrollToHomePageRequestFlow.value = (++scrollToHomePageSeq) to spot.first
             replacingWidgetIdFlow.value = null
             activeModalFlow.value = ActiveModalSheet.NONE
             showToast(if (oldTarget != null) "Changed to ${widgetType.displayName}" else "Added ${widgetType.displayName} widget")
@@ -3888,9 +4224,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
+        val dm = getApplication<Application>().resources.displayMetrics
+        val density = dm.density.coerceAtLeast(1f)
+        val screenWidthDp = (dm.widthPixels / density).coerceAtLeast(320f)
+        val screenHeightDp = (dm.heightPixels / density).coerceAtLeast(560f)
+        val cellWidthDp = (screenWidthDp - 28f).coerceAtLeast(240f) / cols.coerceAtLeast(1)
+        val cellHeightDp = (screenHeightDp - 240f).coerceAtLeast(360f) / rows.coerceAtLeast(1)
         val options = widgetHostManager.buildWidgetSizeOptions(
-            widthDp = (spanCols * 76).coerceAtLeast(16),
-            heightDp = (spanRows * 86).coerceAtLeast(16)
+            widthDp = (spanCols * cellWidthDp).toInt().coerceAtLeast(16),
+            heightDp = (spanRows * cellHeightDp).toInt().coerceAtLeast(16)
         )
         val providerComponent = ComponentName(info.providerPackage, info.providerClass)
 
@@ -4016,6 +4358,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 )
             )
             commitHomeItemsOptimistically(items)
+            scrollToHomePageRequestFlow.value = (++scrollToHomePageSeq) to pending.page
             replacingWidgetIdFlow.value = null
             activeModalFlow.value = ActiveModalSheet.NONE
             showToast(if (oldTarget != null) "Changed to ${pending.providerInfo.widgetLabel}" else "Added ${pending.providerInfo.widgetLabel} widget")
@@ -4221,3 +4564,30 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         return ClockSnapshot(dateText, timeText, timeWithSecondsText, greeting)
     }
 }
+
+/**
+ * Unwraps any folder containing exactly 1 unique app back into a standalone [HomeAppItem]
+ * at the folder's page and cell, and drops empty folders.
+ */
+internal fun normalizeSingleAndEmptyFolders(items: List<HomeItem>): List<HomeItem> =
+    items.mapNotNull { item ->
+        if (item is HomeFolderItem) {
+            val distinctKeys = item.appComponentKeys.distinct()
+            when (distinctKeys.size) {
+                0 -> null
+                1 -> HomeAppItem(
+                    id = item.id,
+                    componentKey = distinctKeys.first(),
+                    page = item.page,
+                    cellIndex = item.cellIndex
+                )
+                else -> if (distinctKeys.size != item.appComponentKeys.size) {
+                    item.copy(appComponentKeys = distinctKeys)
+                } else {
+                    item
+                }
+            }
+        } else {
+            item
+        }
+    }

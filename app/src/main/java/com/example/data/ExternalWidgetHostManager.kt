@@ -318,16 +318,36 @@ class ExternalWidgetHostManager(private val context: Context) {
         gridCols: Int,
         gridRows: Int
     ): Pair<Int, Int> {
+        val safeCols = gridCols.coerceAtLeast(1)
+        val safeRows = gridRows.coerceAtLeast(1)
+        val dm = context.resources.displayMetrics
+        val density = dm.density.coerceAtLeast(1f)
+        val screenWidthDp = (dm.widthPixels / density).coerceAtLeast(320f)
+        val screenHeightDp = (dm.heightPixels / density).coerceAtLeast(560f)
+        val usableWidthDp = (screenWidthDp - 28f).coerceAtLeast(240f)
+        val usableHeightDp = (screenHeightDp - 240f).coerceAtLeast(360f)
+        val cellWidthDp = usableWidthDp / safeCols
+        val cellHeightDp = usableHeightDp / safeRows
+
+        val fitCols = if (minWidthDp > 0) {
+            kotlin.math.ceil(minWidthDp / cellWidthDp).toInt().coerceIn(1, safeCols)
+        } else {
+            1
+        }
+        val fitRows = if (minHeightDp > 0) {
+            kotlin.math.ceil(minHeightDp / cellHeightDp).toInt().coerceIn(1, safeRows)
+        } else {
+            1
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             info.targetCellWidth > 0 &&
             info.targetCellHeight > 0
         ) {
-            return info.targetCellWidth.coerceIn(1, gridCols) to
-                info.targetCellHeight.coerceIn(1, gridRows)
+            return maxOf(info.targetCellWidth, fitCols).coerceIn(1, safeCols) to
+                maxOf(info.targetCellHeight, fitRows).coerceIn(1, safeRows)
         }
-        val cols = ((minWidthDp + 30) / 70).coerceIn(1, gridCols)
-        val rows = ((minHeightDp + 30) / 70).coerceIn(1, gridRows)
-        return cols to rows
+        return fitCols to fitRows
     }
 
     private class LauncherAppWidgetHost(

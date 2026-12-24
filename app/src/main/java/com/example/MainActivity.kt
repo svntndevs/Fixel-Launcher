@@ -268,6 +268,8 @@ fun PixelLauncherApp(
     var movingItemId by remember { mutableStateOf<String?>(null) }
     var activeScreenLens by remember { mutableStateOf<Pair<TwoFingerSwipeAction, Bitmap?>?>(null) }
     var activeDrawerDragApp by remember { mutableStateOf<AppInfo?>(null) }
+    var activeFolderDragId by remember { mutableStateOf<String?>(null) }
+    var activeFolderDragTitle by remember { mutableStateOf<String?>(null) }
     var suppressDrawerFlashUntilClosed by remember { mutableStateOf(false) }
     var drawerDragStartRequest by remember { mutableStateOf<DrawerDragStartRequest?>(null) }
     var drawerDragMoveUpdate by remember { mutableStateOf<DrawerDragMoveUpdate?>(null) }
@@ -344,6 +346,8 @@ fun PixelLauncherApp(
     fun cancelAllActiveDrags() {
         movingItemId = null
         activeDrawerDragApp = null
+        activeFolderDragId = null
+        activeFolderDragTitle = null
         suppressDrawerFlashUntilClosed = false
         drawerDragStartRequest = null
         drawerDragMoveUpdate = null
@@ -533,6 +537,7 @@ fun PixelLauncherApp(
             editingBuiltInWidgetType != null ||
             activeScreenLens != null ||
             activeDrawerDragApp != null ||
+            activeFolderDragId != null ||
             movingItemId != null ||
             state.showScreenOffPermissionPrompt ||
             state.widgetActionMenuId != null ||
@@ -552,7 +557,7 @@ fun PixelLauncherApp(
                 editingBuiltInWidgetType = null
             } else if (activeScreenLens != null) {
                 activeScreenLens = null
-            } else if (activeDrawerDragApp != null || movingItemId != null) {
+            } else if (activeDrawerDragApp != null || activeFolderDragId != null || movingItemId != null) {
                 cancelAllActiveDrags()
             } else if (hasDismissibleUiState) {
                 viewModel.handleBackPressed()
@@ -561,7 +566,7 @@ fun PixelLauncherApp(
         }
 
         val animSpeed = normalizeAnimationSpeed(state.fixelSettings.animationScale)
-        val isDrawerBackdropVisible = state.isDrawerOpen && activeDrawerDragApp == null
+        val isDrawerBackdropVisible = state.isDrawerOpen && activeDrawerDragApp == null && activeFolderDragId == null
         val drawerBackdropDim by animateFloatAsState(
             targetValue = if (isDrawerBackdropVisible) 0.28f else 0f,
             animationSpec = if (animSpeed <= 0.05f) snap() else tween(scaledDurationMillis(95, animSpeed)),
@@ -590,21 +595,37 @@ fun PixelLauncherApp(
                 },
                 onAddDrawerAppAtHomeCell = viewModel::addAppAtHomeCell,
                 onPinDrawerAppToDockAt = viewModel::pinAppToDockAt,
+                onMoveFolderAppToHomeCell = viewModel::moveAppFromFolderToHomeCell,
+                onMoveFolderAppToDockAt = viewModel::moveAppFromFolderToDockAt,
+                onRemoveFolderApp = { folderId, app ->
+                    val title = activeFolderDragTitle ?: "Folder"
+                    val removed = viewModel.removeAppFromFolder(folderId, app.componentKey)
+                    if (removed) {
+                        viewModel.showToast("Removed ${app.label} from $title")
+                    }
+                },
                 onMoveDockAppToHome = viewModel::moveDockAppToCell,
                 onReorderDockApp = viewModel::reorderDockApp,
                 onMoveHomeAppToDock = viewModel::moveHomeAppToDock,
                 onRemoveDockApp = viewModel::removeDockAppAt,
                 onDrawerDragFinished = {
-                    suppressDrawerFlashUntilClosed = true
+                    val wasFolderDrag = activeFolderDragId != null
+                    suppressDrawerFlashUntilClosed = !wasFolderDrag
                     activeDrawerDragApp = null
+                    activeFolderDragId = null
+                    activeFolderDragTitle = null
                     drawerDragStartRequest = null
                     drawerDragMoveUpdate = null
                     drawerDragEndRequest = null
-                    viewModel.closeDrawer()
+                    if (!wasFolderDrag) {
+                        viewModel.closeDrawer()
+                    }
                 },
                 onDrawerDragCancelled = {
                     suppressDrawerFlashUntilClosed = false
                     activeDrawerDragApp = null
+                    activeFolderDragId = null
+                    activeFolderDragTitle = null
                     drawerDragStartRequest = null
                     drawerDragMoveUpdate = null
                     drawerDragEndRequest = null
@@ -804,9 +825,9 @@ fun PixelLauncherApp(
                 cachedAnchorBounds = state.openFolderAnchorBounds
             }
 
-            val folderExitDuration = scaledDurationMillis(115, animSpeed)
+            val folderExitDuration = if (activeFolderDragId != null) 0 else scaledDurationMillis(115, animSpeed)
             AnimatedVisibility(
-                visible = openFolder != null,
+                visible = openFolder != null || activeFolderDragId != null,
                 enter = fadeIn(animationSpec = tween(scaledDurationMillis(90, animSpeed))),
                 exit = fadeOut(animationSpec = tween(folderExitDuration, easing = FastOutLinearInEasing))
             ) {
@@ -819,7 +840,7 @@ fun PixelLauncherApp(
                 if (activeFolder != null) {
                     DisposableEffect(activeFolder.id) {
                         onDispose {
-                            if (state.openFolderId == null) {
+                            if (state.openFolderId == null && activeFolderDragId == null) {
                                 cachedFolder = null
                                 cachedAnchorBounds = null
                             }
@@ -880,6 +901,39 @@ fun PixelLauncherApp(
                             if (removed) {
                                 viewModel.showToast("Removed ${app.label} from ${activeFolder.title}")
                             }
+                        },
+                        isHandedOffToHomeExternal = activeFolderDragId == activeFolder.id,
+                        onStartDragToHome = { app, winPos ->
+                            cachedFolder = activeFolder
+                            cachedAnchorBounds = activeAnchorBounds
+                            activeFolderDragId = activeFolder.id
+                            activeFolderDragTitle = activeFolder.title
+                            drawerDragSeq += 1L
+                            drawerDragMoveUpdate = null
+                            drawerDragEndRequest = null
+                            drawerDragStartRequest = DrawerDragStartRequest(
+                                requestId = drawerDragSeq,
+                                app = app,
+                                startWindowPos = winPos,
+                                sourceFolderId = activeFolder.id
+                            )
+                            viewModel.openFolder(null)
+                        },
+                        onDragToHomeMove = { winPos ->
+                            drawerDragMoveUpdate = DrawerDragMoveUpdate(
+                                requestId = drawerDragSeq,
+                                windowPos = winPos
+                            )
+                        },
+                        onDragToHomeEnd = { commit, winPos ->
+                            drawerDragEndRequest = DrawerDragEndRequest(
+                                requestId = drawerDragSeq,
+                                commit = commit,
+                                windowPos = winPos
+                            )
+                        },
+                        onDragToHomeCancel = {
+                            cancelAllActiveDrags()
                         }
                     )
                 }
