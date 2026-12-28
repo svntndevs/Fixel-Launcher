@@ -191,6 +191,9 @@ fun AppIconItem(
     onDragCancel: (() -> Unit)? = null,
     onHoldReady: (() -> Unit)? = null,
     onHoldCancelled: (() -> Unit)? = null,
+    holdToDragReadyMs: Long = FixelGestureTimings.DEFAULT_HOLD_TO_DRAG_READY_MS,
+    holdToMenuMs: Long = FixelGestureTimings.DEFAULT_HOLD_TO_MENU_MS,
+    dragSlopDp: Dp = 6.dp,
     compactPadding: Boolean = false,
     labelSpacingDp: Dp? = null,
     hapticsEnabled: Boolean = true,
@@ -274,16 +277,18 @@ fun AppIconItem(
     }
 
     val dragEnabled = onDragStart != null && onDragMove != null && onDragEnd != null
-    val slopPx = with(androidx.compose.ui.platform.LocalDensity.current) { 6.dp.toPx() }
+    val slopPx = with(androidx.compose.ui.platform.LocalDensity.current) { dragSlopDp.toPx() }
     val gestureModifier = Modifier
         .clickable(
             interactionSource = interactionSource,
             indication = null,
             onClick = ::invokeTap
         )
-        .pointerInput(dragKey, dragEnabled) {
+        .pointerInput(dragKey, dragEnabled, holdToDragReadyMs, holdToMenuMs, slopPx) {
             detectFixelItemGestures(
                 dragEnabled = dragEnabled,
+                holdToDragReadyMs = holdToDragReadyMs,
+                holdToMenuMs = holdToMenuMs,
                 dragSlopPx = slopPx,
                 toWindowOffset = { local ->
                     layoutCoords?.takeIf { it.isAttached }?.localToWindow(local) ?: local

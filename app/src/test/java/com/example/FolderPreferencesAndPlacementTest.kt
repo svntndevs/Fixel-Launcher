@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import com.example.ui.components.ClockWidgetConfig
 import com.example.ui.components.FolderAnchorBounds
+import com.example.ui.components.FolderHorizontalAnchor
 import com.example.ui.components.FolderScreenCorner
 import com.example.ui.components.SemifinalistClockPreset
 import com.example.ui.components.computeAnchoredFolderPlacement
@@ -137,6 +138,31 @@ class FolderPreferencesAndPlacementTest {
             anchorBounds = null
         )
         assertTrue(unanchoredPlacement.yPx < 600)
+        assertEquals(FolderHorizontalAnchor.CENTER, unanchoredPlacement.horizontalAnchor)
+    }
+
+    @Test
+    fun `anchored folder keeps X axis aligned with tapped folder across left, almost-left, center, almost-right, and right zones`() {
+        val cardWidth = 520f
+        val left = computeAnchoredFolderPlacement(1080f, 2200f, 24f, 100f, 1056f, 1800f, cardWidth, 400f, FolderAnchorBounds(40f, 900f, 200f, 1060f))
+        assertEquals(FolderHorizontalAnchor.START, left.horizontalAnchor)
+        assertEquals(40, left.xPx)
+
+        val almostLeft = computeAnchoredFolderPlacement(1080f, 2200f, 24f, 100f, 1056f, 1800f, cardWidth, 400f, FolderAnchorBounds(220f, 900f, 380f, 1060f))
+        assertEquals(FolderHorizontalAnchor.START, almostLeft.horizontalAnchor)
+        assertEquals(220, almostLeft.xPx)
+
+        val center = computeAnchoredFolderPlacement(1080f, 2200f, 24f, 100f, 1056f, 1800f, cardWidth, 400f, FolderAnchorBounds(460f, 900f, 620f, 1060f))
+        assertEquals(FolderHorizontalAnchor.CENTER, center.horizontalAnchor)
+        assertEquals(280, center.xPx)
+
+        val almostRight = computeAnchoredFolderPlacement(1080f, 2200f, 24f, 100f, 1056f, 1800f, cardWidth, 400f, FolderAnchorBounds(690f, 900f, 850f, 1060f))
+        assertEquals(FolderHorizontalAnchor.END, almostRight.horizontalAnchor)
+        assertEquals(850 - cardWidth.toInt(), almostRight.xPx)
+
+        val right = computeAnchoredFolderPlacement(1080f, 2200f, 24f, 100f, 1056f, 1800f, cardWidth, 400f, FolderAnchorBounds(880f, 900f, 1040f, 1060f))
+        assertEquals(FolderHorizontalAnchor.END, right.horizontalAnchor)
+        assertEquals(1040 - cardWidth.toInt(), right.xPx)
     }
 
     @Test

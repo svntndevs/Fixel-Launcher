@@ -863,6 +863,9 @@ private fun DrawerDraggableAppIcon(
         visualStyle = visualStyle,
         dragKey = dragKey,
         hapticsEnabled = hapticsEnabled,
+        holdToDragReadyMs = com.example.ui.components.FixelGestureTimings.DRAWER_HOLD_TO_DRAG_READY_MS,
+        holdToMenuMs = com.example.ui.components.FixelGestureTimings.DRAWER_HOLD_TO_MENU_MS,
+        dragSlopDp = 12.dp,
         onClick = onAppClick,
         onClickWithBounds = onAppClickWithBounds,
         onLongClick = {

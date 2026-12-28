@@ -325,6 +325,17 @@ class LauncherPreferencesRepository(private val context: Context) {
             )
         }
 
+        if (!scan.scanSucceeded) {
+            val msg = scan.errorMessage ?: "Failed to read wallpaper folder"
+            updateSettings { it.copy(wallpaperRotationError = msg) }
+            return WallpaperRotationOutcome(
+                success = false,
+                refreshedUris = snapshot.wallpaperFolderImageUris,
+                folderName = scan.folderName ?: snapshot.wallpaperFolderName,
+                errorMessage = msg
+            )
+        }
+
         val candidateUris = scan.imageUris
         if (candidateUris.isEmpty()) {
             val msg = scan.errorMessage ?: "Selected folder has no supported readable images"
@@ -333,6 +344,8 @@ class LauncherPreferencesRepository(private val context: Context) {
                     wallpaperFolderName = scan.folderName ?: it.wallpaperFolderName,
                     wallpaperFolderImageUris = emptyList(),
                     wallpaperAutoRotateEnabled = false,
+                    lastRotatedWallpaperUri = null,
+                    lastRotatedWallpaperIndex = -1,
                     wallpaperRotationError = msg
                 )
             }
@@ -384,8 +397,10 @@ class LauncherPreferencesRepository(private val context: Context) {
             signature = chosenSig
         )
 
-        // If the chosen file vanished or became unreadable mid-flight, try remaining candidates
-        if (applyResult.isFailure && candidateUris.size > 1) {
+        // If the chosen file vanished or became unreadable mid-flight, prune it and try remaining candidates
+        val validUris = candidateUris.toMutableList()
+        if (applyResult.isFailure) {
+            validUris.remove(chosenUri)
             val remaining = candidateUris.filterIndexed { idx, _ -> idx != chosenIndex }
             for (fallbackUri in remaining) {
                 val fallbackSig = WallpaperFolderManager.buildWallpaperSyncSignature(
@@ -403,34 +418,44 @@ class LauncherPreferencesRepository(private val context: Context) {
                 )
                 if (attempt.isSuccess) {
                     chosenUri = fallbackUri
-                    chosenIndex = candidateUris.indexOf(fallbackUri)
+                    chosenIndex = validUris.indexOf(fallbackUri)
                     applyResult = attempt
                     updateSettings {
                         it.copy(
                             customWallpaperUri = chosenUri,
+                            wallpaperFolderImageUris = validUris,
                             lastRotatedWallpaperUri = chosenUri,
                             lastRotatedWallpaperIndex = chosenIndex,
                             wallpaperRotationError = null
                         )
                     }
                     break
+                } else {
+                    validUris.remove(fallbackUri)
                 }
             }
         }
 
         if (applyResult.isFailure) {
-            val errMsg = applyResult.exceptionOrNull()?.localizedMessage
-                ?: "Could not set Home wallpaper from selected folder"
+            val errMsg = if (validUris.isEmpty()) {
+                "Selected folder has no supported readable images"
+            } else {
+                applyResult.exceptionOrNull()?.localizedMessage
+                    ?: "Could not set Home wallpaper from selected folder"
+            }
             updateSettings {
                 it.copy(
                     wallpaperFolderName = scan.folderName ?: it.wallpaperFolderName,
-                    wallpaperFolderImageUris = candidateUris,
+                    wallpaperFolderImageUris = validUris,
+                    wallpaperAutoRotateEnabled = it.wallpaperAutoRotateEnabled && validUris.isNotEmpty(),
+                    lastRotatedWallpaperUri = if (validUris.isEmpty()) null else it.lastRotatedWallpaperUri,
+                    lastRotatedWallpaperIndex = if (validUris.isEmpty()) -1 else it.lastRotatedWallpaperIndex,
                     wallpaperRotationError = errMsg
                 )
             }
             return WallpaperRotationOutcome(
                 success = false,
-                refreshedUris = candidateUris,
+                refreshedUris = validUris,
                 folderName = scan.folderName ?: snapshot.wallpaperFolderName,
                 errorMessage = errMsg
             )
@@ -440,7 +465,7 @@ class LauncherPreferencesRepository(private val context: Context) {
             success = true,
             appliedUri = chosenUri,
             appliedIndex = chosenIndex,
-            refreshedUris = candidateUris,
+            refreshedUris = validUris,
             folderName = scan.folderName ?: snapshot.wallpaperFolderName,
             permissionValid = true
         )

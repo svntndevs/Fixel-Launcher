@@ -28,10 +28,12 @@ object WallpaperRotationPlanner {
     }
 
     fun isSupportedWallpaperDocument(displayName: String?, mimeType: String?): Boolean {
+        val cleanName = displayName?.trim().orEmpty()
+        if (cleanName.startsWith(".")) return false
         val cleanMime = mimeType?.trim()?.lowercase().orEmpty()
         if (cleanMime == "vnd.android.document/directory") return false
         if (cleanMime in SUPPORTED_MIME_TYPES) return true
-        val ext = displayName?.substringAfterLast('.', "")?.trim()?.lowercase().orEmpty()
+        val ext = cleanName.substringAfterLast('.', "").trim().lowercase()
         return ext in SUPPORTED_EXTENSIONS
     }
 

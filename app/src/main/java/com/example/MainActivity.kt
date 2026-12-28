@@ -899,7 +899,7 @@ fun PixelLauncherApp(
                         onRemoveAppFromFolder = { app ->
                             val removed = viewModel.removeAppFromFolder(activeFolder.id, app.componentKey)
                             if (removed) {
-                                viewModel.showToast("Removed ${app.label} from ${activeFolder.title}")
+                                viewModel.showToast("Removed ${app.label} from ${activeFolder.title.ifBlank { "folder" }}")
                             }
                         },
                         isHandedOffToHomeExternal = activeFolderDragId == activeFolder.id,

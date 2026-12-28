@@ -31,6 +31,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -41,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,9 +68,11 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -371,7 +376,26 @@ fun ExpandedFolderOverlay(
     onAppClickWithBounds: ((AppInfo, android.graphics.Rect?) -> Unit)? = null,
     onAppLongClick: (AppInfo) -> Unit
 ) {
-    var titleText by remember(folder.id, folder.title) { mutableStateOf(folder.title) }
+    var titleText by remember(folder.id) { mutableStateOf(folder.title) }
+    var committedTitle by remember(folder.id) { mutableStateOf(folder.title) }
+    val latestTitleText by rememberUpdatedState(titleText)
+    val latestOnRenameFolder by rememberUpdatedState(onRenameFolder)
+    val focusManager = LocalFocusManager.current
+
+    fun commitFolderTitle() {
+        val next = latestTitleText.trim()
+        if (next != committedTitle) {
+            committedTitle = next
+            latestOnRenameFolder(next)
+        }
+    }
+
+    DisposableEffect(folder.id) {
+        onDispose {
+            commitFolderTitle()
+        }
+    }
+
     val density = LocalDensity.current
     val folderLabelScale = (fixelSettings.textScale * if (fixelSettings.folderFullScreen) 0.90f else 0.85f)
         .coerceIn(0.72f, 1.80f)
@@ -470,7 +494,7 @@ fun ExpandedFolderOverlay(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {
-                    onRenameFolder(titleText)
+                    commitFolderTitle()
                     onDismiss()
                 }
             )
@@ -508,6 +532,10 @@ fun ExpandedFolderOverlay(
                     effectiveColumns - minCellAllowance
                 ).coerceAtLeast(24f)
             val resolvedCompactIconDp = minOf(compactIconDp, maxSafeIconDp)
+            val resolvedGridWidthDp = (
+                effectiveColumns * (resolvedCompactIconDp + minCellAllowance) +
+                    (effectiveColumns - 1).coerceAtLeast(0) * gridSpacingDp.value
+                ).coerceAtMost(availableGridWidthDp).dp
             val cardWidthPx = with(density) { actualCardWidthDp.toPx() }
             val cardHeightPx = with(density) { estimatedCardHeightDp.toPx() }
 
@@ -581,10 +609,13 @@ fun ExpandedFolderOverlay(
                         titleText = titleText,
                         onTitleChange = {
                             titleText = it
-                            onRenameFolder(it)
+                        },
+                        onTitleDone = {
+                            commitFolderTitle()
+                            focusManager.clearFocus()
                         },
                         onClose = {
-                            onRenameFolder(titleText)
+                            commitFolderTitle()
                             onDismiss()
                         },
                         apps = apps,
@@ -598,7 +629,9 @@ fun ExpandedFolderOverlay(
                         gridSpacingDp = gridSpacingDp,
                         innerPadH = innerPadH,
                         innerPadV = innerPadV,
+                        preferredGridWidthDp = resolvedGridWidthDp,
                         maxGridHeightDp = minOf(estimatedGridHeightDp, maxGridHeightDp),
+                        horizontalAnchor = placement.horizontalAnchor,
                         draggingAppKey = draggingApp?.componentKey,
                         suppressDropHighlight = isExitTarget || visuallyHandedOff,
                         onStartDragApp = { app, winPos ->
@@ -613,7 +646,7 @@ fun ExpandedFolderOverlay(
                                 if (!handedOffToHome && isEjectToHomePosition(winPos)) {
                                     handedOffToHome = true
                                     removePillWindowRect = null
-                                    onRenameFolder(titleText)
+                                    commitFolderTitle()
                                     latestOnStartDragToHome?.invoke(active, winPos)
                                 } else if (handedOffToHome) {
                                     latestOnDragToHomeMove?.invoke(winPos)
@@ -690,10 +723,13 @@ fun ExpandedFolderOverlay(
                         titleText = titleText,
                         onTitleChange = {
                             titleText = it
-                            onRenameFolder(it)
+                        },
+                        onTitleDone = {
+                            commitFolderTitle()
+                            focusManager.clearFocus()
                         },
                         onClose = {
-                            onRenameFolder(titleText)
+                            commitFolderTitle()
                             onDismiss()
                         },
                         apps = apps,
@@ -707,7 +743,9 @@ fun ExpandedFolderOverlay(
                         gridSpacingDp = gridSpacingDp,
                         innerPadH = innerPadH,
                         innerPadV = innerPadV,
+                        preferredGridWidthDp = resolvedGridWidthDp,
                         maxGridHeightDp = minOf(estimatedGridHeightDp, maxGridHeightDp),
+                        horizontalAnchor = placement.horizontalAnchor,
                         draggingAppKey = draggingApp?.componentKey,
                         suppressDropHighlight = isExitTarget || visuallyHandedOff,
                         onStartDragApp = { app, winPos ->
@@ -722,7 +760,7 @@ fun ExpandedFolderOverlay(
                                 if (!handedOffToHome && isEjectToHomePosition(winPos)) {
                                     handedOffToHome = true
                                     removePillWindowRect = null
-                                    onRenameFolder(titleText)
+                                    commitFolderTitle()
                                     latestOnStartDragToHome?.invoke(active, winPos)
                                 } else if (handedOffToHome) {
                                     latestOnDragToHomeMove?.invoke(winPos)
@@ -871,6 +909,7 @@ private fun ExpandedFolderContent(
     folderId: String,
     titleText: String,
     onTitleChange: (String) -> Unit,
+    onTitleDone: () -> Unit = {},
     onClose: () -> Unit,
     apps: List<AppInfo>,
     appIconCache: AppIconCache,
@@ -883,7 +922,9 @@ private fun ExpandedFolderContent(
     gridSpacingDp: Dp,
     innerPadH: Dp,
     innerPadV: Dp,
+    preferredGridWidthDp: Dp,
     maxGridHeightDp: Dp,
+    horizontalAnchor: FolderHorizontalAnchor = FolderHorizontalAnchor.CENTER,
     draggingAppKey: String?,
     suppressDropHighlight: Boolean = false,
     onStartDragApp: (AppInfo, Offset) -> Unit,
@@ -911,24 +952,62 @@ private fun ExpandedFolderContent(
             }?.key
     }
 
+    val contentHorizontalAlignment = when (horizontalAnchor) {
+        FolderHorizontalAnchor.START -> Alignment.Start
+        FolderHorizontalAnchor.END -> Alignment.End
+        FolderHorizontalAnchor.CENTER -> Alignment.CenterHorizontally
+    }
+    val titleBoxAlignment = when (horizontalAnchor) {
+        FolderHorizontalAnchor.START -> Alignment.CenterStart
+        FolderHorizontalAnchor.END -> Alignment.CenterEnd
+        FolderHorizontalAnchor.CENTER -> Alignment.Center
+    }
+    val titleTextAlign = when (horizontalAnchor) {
+        FolderHorizontalAnchor.START -> TextAlign.Start
+        FolderHorizontalAnchor.END -> TextAlign.End
+        FolderHorizontalAnchor.CENTER -> TextAlign.Center
+    }
+
     Column(
         modifier = Modifier.padding(horizontal = innerPadH, vertical = innerPadV),
-        horizontalAlignment = Alignment.CenterHorizontally
+        horizontalAlignment = contentHorizontalAlignment
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val titleTextStyle = MaterialTheme.typography.titleLarge.copy(
+                color = palette.contentColor,
+                fontWeight = FontWeight.Bold,
+                fontSize = if (fixelSettings.folderFullScreen) 20.sp else 18.sp,
+                textAlign = titleTextAlign
+            )
             BasicTextField(
                 value = titleText,
                 onValueChange = onTitleChange,
                 singleLine = true,
-                textStyle = MaterialTheme.typography.titleLarge.copy(
-                    color = palette.contentColor,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = if (fixelSettings.folderFullScreen) 20.sp else 18.sp
-                ),
+                textStyle = titleTextStyle,
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onTitleDone() }),
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = titleBoxAlignment
+                    ) {
+                        if (titleText.isEmpty()) {
+                            Text(
+                                text = "Folder name",
+                                style = titleTextStyle.copy(
+                                    color = palette.contentColor.copy(alpha = 0.45f)
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        innerTextField()
+                    }
+                },
                 modifier = Modifier
                     .weight(1f)
                     .padding(start = 6.dp, end = 6.dp)
@@ -966,7 +1045,7 @@ private fun ExpandedFolderContent(
             verticalArrangement = Arrangement.spacedBy(gridSpacingDp),
             horizontalArrangement = Arrangement.spacedBy(gridSpacingDp),
             modifier = Modifier
-                .fillMaxWidth()
+                .width(preferredGridWidthDp)
                 .weight(1f, fill = false)
                 .heightIn(min = 52.dp, max = maxGridHeightDp)
         ) {

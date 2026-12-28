@@ -20,7 +20,8 @@ data class WallpaperFolderScanResult(
     val imageUris: List<String> = emptyList(),
     val skippedCount: Int = 0,
     val permissionValid: Boolean = true,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val scanSucceeded: Boolean = true
 )
 
 data class WallpaperRotationOutcome(
@@ -269,7 +270,8 @@ object WallpaperFolderManager {
         } catch (t: Throwable) {
             WallpaperFolderScanResult(
                 permissionValid = true,
-                errorMessage = t.localizedMessage ?: "Failed to read wallpaper folder"
+                errorMessage = t.localizedMessage ?: "Failed to read wallpaper folder",
+                scanSucceeded = false
             )
         }
     }

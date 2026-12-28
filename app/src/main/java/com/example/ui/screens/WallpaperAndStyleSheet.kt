@@ -59,6 +59,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -948,6 +949,12 @@ private fun WallpaperFolderChangerCard(
     val hasFolder = !settings.wallpaperFolderTreeUri.isNullOrBlank()
     val imageUris = settings.wallpaperFolderImageUris
     val activeUri = settings.lastRotatedWallpaperUri ?: settings.customWallpaperUri
+
+    LaunchedEffect(settings.wallpaperFolderTreeUri) {
+        if (hasFolder) {
+            onRefreshFolder()
+        }
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,

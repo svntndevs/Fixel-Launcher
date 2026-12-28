@@ -18,10 +18,17 @@ data class FolderAnchorBounds(
     val bottom: Float
 )
 
+enum class FolderHorizontalAnchor {
+    START,
+    CENTER,
+    END
+}
+
 data class AnchoredFolderPlacement(
     val xPx: Int,
     val yPx: Int,
-    val maxHeightPx: Int
+    val maxHeightPx: Int,
+    val horizontalAnchor: FolderHorizontalAnchor = FolderHorizontalAnchor.CENTER
 )
 
 fun computeAnchoredFolderPlacement(
@@ -48,22 +55,27 @@ fun computeAnchoredFolderPlacement(
 
     val rawX: Float
     val rawY: Float
+    val horizontalAnchor: FolderHorizontalAnchor
 
     if (anchorBounds != null) {
         val anchorCenterX = (anchorBounds.left + anchorBounds.right) * 0.5f
         val relativeX = ((anchorCenterX - usableLeft) / usableWidth).coerceIn(0f, 1f)
-        val anchorX = when {
-            relativeX < 0.36f -> anchorBounds.left
-            relativeX > 0.64f -> anchorBounds.right - effectiveWidth
-            else -> anchorCenterX - effectiveWidth * 0.5f
+        horizontalAnchor = when {
+            relativeX < 0.44f -> FolderHorizontalAnchor.START
+            relativeX > 0.56f -> FolderHorizontalAnchor.END
+            else -> FolderHorizontalAnchor.CENTER
         }
-        val middleX = usableLeft + (usableWidth - effectiveWidth) * 0.5f
-        rawX = anchorX * 0.60f + middleX * 0.40f
+        rawX = when (horizontalAnchor) {
+            FolderHorizontalAnchor.START -> anchorBounds.left
+            FolderHorizontalAnchor.END -> anchorBounds.right - effectiveWidth
+            FolderHorizontalAnchor.CENTER -> anchorCenterX - effectiveWidth * 0.5f
+        }
         val anchorMidY = (anchorBounds.top + anchorBounds.bottom) * 0.5f
         val anchorY = anchorMidY - effectiveHeight * 0.58f + downwardOffsetPx
         val middleY = usableTop + (usableHeight - effectiveHeight) * 0.45f
         rawY = anchorY * 0.65f + middleY * 0.35f
     } else {
+        horizontalAnchor = FolderHorizontalAnchor.CENTER
         rawX = usableLeft + (usableWidth - effectiveWidth) * 0.5f
         rawY = usableTop + (usableHeight - effectiveHeight) * 0.40f
     }
@@ -74,7 +86,8 @@ fun computeAnchoredFolderPlacement(
     return AnchoredFolderPlacement(
         xPx = rawX.coerceIn(usableLeft, maxX).roundToInt(),
         yPx = rawY.coerceIn(usableTop, maxY).roundToInt(),
-        maxHeightPx = usableHeight.roundToInt()
+        maxHeightPx = usableHeight.roundToInt(),
+        horizontalAnchor = horizontalAnchor
     )
 }
 
@@ -254,7 +267,8 @@ fun computeFolderGridLayoutSpec(
         else -> 6f
     }
     val gridWidthDp = effectiveColumns * cellWidthDp + (effectiveColumns - 1).coerceAtLeast(0) * gridSpacingDp
-    val cardWidthDp = gridWidthDp + innerPadHDp * 2f
+    val minCardWidthForTitleDp = if (isFullScreen) 232f else 220f
+    val cardWidthDp = maxOf(gridWidthDp + innerPadHDp * 2f, minCardWidthForTitleDp)
     val headerChromeDp = when {
         isFullScreen -> 70f
         shape == FolderShape.CIRCLE -> 80f

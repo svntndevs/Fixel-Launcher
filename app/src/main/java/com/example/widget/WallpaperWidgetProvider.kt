@@ -55,7 +55,7 @@ class WallpaperWidgetProvider : AppWidgetProvider() {
                             openWallpaperSettings(context)
                         }
                     } else {
-                        val outcome = repo.performRandomWallpaperRotation(rescanFolder = false)
+                        val outcome = repo.performRandomWallpaperRotation(rescanFolder = true)
                         updateAllInstances(context)
                         withContext(Dispatchers.Main) {
                             if (!outcome.success) {

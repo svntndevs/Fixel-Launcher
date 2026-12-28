@@ -19,6 +19,8 @@ import kotlin.coroutines.cancellation.CancellationException
 object FixelGestureTimings {
     const val DEFAULT_HOLD_TO_DRAG_READY_MS: Long = 350L
     const val DEFAULT_HOLD_TO_MENU_MS: Long = 1000L
+    const val DRAWER_HOLD_TO_DRAG_READY_MS: Long = 650L
+    const val DRAWER_HOLD_TO_MENU_MS: Long = 1150L
     const val WIDGET_HOLD_TO_DRAG_READY_MS: Long = 220L
     const val WIDGET_HOLD_TO_MENU_MS: Long = 620L
 }
@@ -53,7 +55,7 @@ suspend fun PointerInputScope.detectFixelItemGestures(
                 val event = awaitPointerEvent()
                 val pressedCount = event.changes.count { it.pressed }
                 val change = event.changes.firstOrNull { it.id == pointerId } ?: event.changes.firstOrNull()
-                if (change == null || !change.pressed || change.changedToUpIgnoreConsumed() || pressedCount > 1) {
+                if (change == null || !change.pressed || change.changedToUpIgnoreConsumed() || change.isConsumed || pressedCount > 1) {
                     phase1Aborted = true
                     break
                 }

@@ -2592,14 +2592,39 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val scan = withContext(Dispatchers.IO) {
                 WallpaperFolderManager.scanFolderImages(appContext, treeUri)
             }
-            prefsRepository.updateSettings {
-                it.copy(
-                    wallpaperFolderName = scan.folderName ?: it.wallpaperFolderName,
-                    wallpaperFolderImageUris = if (scan.permissionValid) scan.imageUris else it.wallpaperFolderImageUris,
-                    wallpaperAutoRotateEnabled = it.wallpaperAutoRotateEnabled && scan.permissionValid && scan.imageUris.isNotEmpty(),
+            if (!scan.scanSucceeded) {
+                prefsRepository.updateSettings {
+                    it.copy(wallpaperRotationError = scan.errorMessage ?: "Failed to read wallpaper folder")
+                }
+                if (!scan.errorMessage.isNullOrBlank()) {
+                    showToast(scan.errorMessage)
+                }
+                return@launch
+            }
+            var shouldKeepRotating = false
+            var intervalHours = 1
+            prefsRepository.updateSettings { current ->
+                val updatedUris = if (scan.permissionValid) scan.imageUris else current.wallpaperFolderImageUris
+                val keptLastUri = current.lastRotatedWallpaperUri?.takeIf { it in updatedUris }
+                val keptLastIndex = if (keptLastUri != null) updatedUris.indexOf(keptLastUri) else -1
+                val autoRotate = current.wallpaperAutoRotateEnabled && scan.permissionValid && updatedUris.isNotEmpty()
+                shouldKeepRotating = autoRotate
+                intervalHours = WallpaperRotationPlanner.normalizeIntervalHours(current.wallpaperRotationIntervalHours)
+                current.copy(
+                    wallpaperFolderName = scan.folderName ?: current.wallpaperFolderName,
+                    wallpaperFolderImageUris = updatedUris,
+                    wallpaperAutoRotateEnabled = autoRotate,
+                    lastRotatedWallpaperUri = if (scan.permissionValid) keptLastUri else current.lastRotatedWallpaperUri,
+                    lastRotatedWallpaperIndex = if (scan.permissionValid) keptLastIndex else current.lastRotatedWallpaperIndex,
                     wallpaperRotationError = scan.errorMessage
                 )
             }
+            WallpaperRotationScheduler.syncSchedule(
+                context = appContext,
+                enabled = shouldKeepRotating,
+                intervalHours = intervalHours,
+                hasFolderImages = scan.permissionValid && scan.imageUris.isNotEmpty()
+            )
             WallpaperWidgetProvider.requestWidgetUpdate(appContext)
             if (!scan.errorMessage.isNullOrBlank()) {
                 showToast(scan.errorMessage)
@@ -2641,107 +2666,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
 
         val appContext = getApplication<Application>()
-        val cachedUris = current.wallpaperFolderImageUris
-        if (cachedUris.isNotEmpty()) {
-            val nextPair = WallpaperRotationPlanner.pickNextRandomWallpaper(
-                uris = cachedUris,
-                previousUri = optimisticWallpaperUriFlow.value
-                    ?: current.lastRotatedWallpaperUri
-                    ?: current.customWallpaperUri,
-                previousIndex = current.lastRotatedWallpaperIndex
-            )
-            if (nextPair != null) {
-                val chosenIndex = nextPair.first
-                val chosenUri = nextPair.second
-                val gen = ++optimisticWallpaperGeneration
-                optimisticWallpaperUriFlow.value = chosenUri
-
-                wallpaperApplyJob?.cancel()
-                wallpaperApplyJob = viewModelScope.launch(Dispatchers.IO) {
-                    try {
-                        prefsRepository.updateSettings {
-                            it.copy(
-                                customWallpaperUri = chosenUri,
-                                lastRotatedWallpaperUri = chosenUri,
-                                lastRotatedWallpaperIndex = chosenIndex,
-                                wallpaperRotationError = null
-                            )
-                        }
-                    } finally {
-                        if (optimisticWallpaperGeneration == gen) {
-                            optimisticWallpaperUriFlow.value = null
-                        }
-                    }
-
-                    val fixelSnap = uiState.value.fixelSettings
-                    val presetIdSnap = uiState.value.settings.selectedWallpaperId
-                    val chosenSig = WallpaperFolderManager.buildWallpaperSyncSignature(
-                        presetId = presetIdSnap,
-                        customUri = chosenUri,
-                        darkenEnabled = fixelSnap.wallpaperDarkenEnabled,
-                        darkTransparency = fixelSnap.wallpaperDarkTransparency
-                    )
-                    var applyResult = WallpaperFolderManager.applyHomeWallpaper(
-                        context = appContext,
-                        uriString = chosenUri,
-                        darkenEnabled = fixelSnap.wallpaperDarkenEnabled,
-                        darkTransparency = fixelSnap.wallpaperDarkTransparency,
-                        signature = chosenSig
-                    )
-                    if (applyResult.isFailure && cachedUris.size > 1) {
-                        for (fallbackUri in cachedUris.filterIndexed { idx, _ -> idx != chosenIndex }) {
-                            val fallbackSig = WallpaperFolderManager.buildWallpaperSyncSignature(
-                                presetId = presetIdSnap,
-                                customUri = fallbackUri,
-                                darkenEnabled = fixelSnap.wallpaperDarkenEnabled,
-                                darkTransparency = fixelSnap.wallpaperDarkTransparency
-                            )
-                            val attempt = WallpaperFolderManager.applyHomeWallpaper(
-                                context = appContext,
-                                uriString = fallbackUri,
-                                darkenEnabled = fixelSnap.wallpaperDarkenEnabled,
-                                darkTransparency = fixelSnap.wallpaperDarkTransparency,
-                                signature = fallbackSig
-                            )
-                            if (attempt.isSuccess) {
-                                applyResult = attempt
-                                val fallbackIndex = cachedUris.indexOf(fallbackUri)
-                                if (optimisticWallpaperGeneration == gen) {
-                                    optimisticWallpaperUriFlow.value = fallbackUri
-                                }
-                                prefsRepository.updateSettings {
-                                    it.copy(
-                                        customWallpaperUri = fallbackUri,
-                                        lastRotatedWallpaperUri = fallbackUri,
-                                        lastRotatedWallpaperIndex = fallbackIndex,
-                                        wallpaperRotationError = null
-                                    )
-                                }
-                                if (optimisticWallpaperGeneration == gen) {
-                                    optimisticWallpaperUriFlow.value = null
-                                }
-                                break
-                            }
-                        }
-                    }
-                    WallpaperWidgetProvider.requestWidgetUpdate(appContext)
-                    if (applyResult.isFailure) {
-                        val errMsg = applyResult.exceptionOrNull()?.localizedMessage
-                            ?: "Could not set Home wallpaper from selected folder"
-                        prefsRepository.updateSettings {
-                            it.copy(wallpaperRotationError = errMsg)
-                        }
-                    }
-                }
-                return
-            }
-        }
-
         wallpaperApplyJob?.cancel()
         wallpaperApplyJob = viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 prefsRepository.performRandomWallpaperRotation(rescanFolder = true)
             }
+            val latest = uiState.value.settings
+            WallpaperRotationScheduler.syncSchedule(
+                context = appContext,
+                enabled = latest.wallpaperAutoRotateEnabled && outcome.permissionValid && outcome.refreshedUris.isNotEmpty(),
+                intervalHours = WallpaperRotationPlanner.normalizeIntervalHours(latest.wallpaperRotationIntervalHours),
+                hasFolderImages = outcome.permissionValid && outcome.refreshedUris.isNotEmpty()
+            )
             WallpaperWidgetProvider.requestWidgetUpdate(appContext)
             if (!outcome.success) {
                 showToast(outcome.errorMessage ?: "Unable to change wallpaper")
@@ -3296,9 +3232,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun renameFolder(folderId: String, newTitle: String) {
         viewModelScope.launch {
+            val cleaned = newTitle.trim()
             val items = uiState.value.homeItems.map { item ->
                 if (item is HomeFolderItem && item.id == folderId) {
-                    item.copy(title = newTitle.trim().ifEmpty { "Folder" })
+                    item.copy(title = cleaned)
                 } else {
                     item
                 }
